@@ -1,54 +1,27 @@
-# Bharat Rail 3D - Multi-stage Docker Production Build
-
-# ===== Build Stage =====
-FROM python:3.12-slim AS builder
-
-# Set working directory
-WORKDIR /app
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install Python dependencies
-COPY backend/requirements*.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# ===== Application Stage =====
+# Bharat Rail 3D backend — DEMO runtime (FastAPI + SQLite simulator)
+# Build: docker build -t bharat-rail-backend .
 FROM python:3.12-slim
 
-WORKDIR /app
+WORKDIR /app/backend
 
-# Install runtime dependencies (lighter than builder)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-# Create non-root user
-RUN useradd -m -u 1000 appuser
-USER appuser
-
-# Copy application code from builder
-COPY --from=builder /app /app
-
-# Copy migration files
-COPY backend/migrations /app/backend/migrations
-
-# Copy production configuration
-COPY backend/app/production.py /app/backend/app/production.py
-
-# Expose application port
-EXPOSE 8000
-
-# Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     ENVIRONMENT=production
 
-# Health check
-HEALTHCHECK CMD curl -f http://localhost:8000/api/v1/health || exit 1
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
-# Start gunicorn
-CMD ["gunicorn", "app.main:app", "--config", "gunicorn.conf.py"]
+COPY backend/app ./app
+COPY backend/scripts ./scripts
+
+RUN useradd -m -u 1000 appuser && mkdir -p /app/backend/data && chown -R appuser:appuser /app
+USER appuser
+
+EXPOSE 8000
+
+# python:3.12-slim has no curl — healthcheck via stdlib urllib.
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)" || exit 1
+
+# Single worker is required: the telemetry hub/simulator is in-process.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

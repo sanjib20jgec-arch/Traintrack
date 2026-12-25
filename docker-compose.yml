@@ -1,8 +1,8 @@
-version: "3.8"
-
+# Bharat Rail 3D — default stack is the DEMO dev runtime
+# (FastAPI + SQLite simulator + Next.js). PostgreSQL/PostGIS and Redis are
+# the production target (see backend/migrations/) and only start with
+# the "prod" profile:  docker compose --profile prod up
 services:
-
-  # backend API
   backend:
     build:
       context: .
@@ -11,42 +11,43 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
-      - DATABASE_URL=postgresql://br3d_user:dev_password@db:5432/br3d_db
-      - REDIS_URL=redis://redis:6379/0
-      - NTES_PRIMARY_URL=http://www.ntesco.in:2062
-      - NTES_FALLBACK_URLS=http://10.25.10.43:2062,http://ntes.indianrail.gov.in:2062
-      - CORS_ORIGINS=https://bharat-rail3d.com,https://admin.bharat-rail3d.com
-      - WEBSOCKET_FRAME_SIZE=16
-      - DATA_FRESHNESS_FRESH=60
-      - DATA_FRESHNESS_AGING=180
-      - DATA_FRESHNESS_STALE=300
-      - HOST=0.0.0.0
-      - PORT=8000
-      - WORKERS=4
-      - LOG_LEVEL=info
+      - BR3D_DB_PATH=/app/backend/data/br3d_dev.db
     ports:
       - "8000:8000"
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+    volumes:
+      - backend_data:/app/backend/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"]
       interval: 30s
       timeout: 10s
       retries: 3
 
-  # PostgreSQL + PostGIS database
+  frontend:
+    build:
+      context: frontend
+      dockerfile: Dockerfile.frontend
+    container_name: bharat-rail-3d-frontend
+    restart: unless-stopped
+    environment:
+      - NEXT_PUBLIC_WS_URL=ws://localhost:8000/api/v1/stream
+      - NEXT_BACKEND_URL=http://backend:8000
+      - NODE_ENV=production
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # Production target (optional): PostgreSQL 16 + PostGIS
   db:
-    image: postgis/postgis:15-master
+    image: postgis/postgis:15-3.4
+    profiles: ["prod"]
     container_name: bharat-rail-3d-db
     restart: unless-stopped
     environment:
       - POSTGRES_USER=br3d_user
       - POSTGRES_PASSWORD=dev_password
       - POSTGRES_DB=br3d_db
-      - POSTGRES_EXTENSIONS=postgis,rktpostal,pg_stat_statements
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./backend/migrations:/docker-entrypoint-initdb.d:ro
@@ -58,9 +59,10 @@ services:
       timeout: 5s
       retries: 5
 
-  # Redis for cache & pub/sub
+  # Production target (optional): Redis cache/pub-sub
   redis:
     image: redis:7-alpine
+    profiles: ["prod"]
     container_name: bharat-rail-3d-redis
     restart: unless-stopped
     ports:
@@ -73,23 +75,7 @@ services:
       timeout: 5s
       retries: 3
 
-  # Frontend (Next.js)
-  frontend:
-    build:
-      context: frontend
-      dockerfile: Dockerfile.frontend
-    container_name: bharat-rail-3d-frontend
-    restart: unless-stopped
-    ports:
-      - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
-      - NEXT_PUBLIC_WS_URL=ws://localhost:8000/api/v1/stream
-      - NODE_ENV=production
-    depends_on:
-      backend:
-        condition: service_healthy
-
 volumes:
+  backend_data:
   pg_data:
   redis_data:
