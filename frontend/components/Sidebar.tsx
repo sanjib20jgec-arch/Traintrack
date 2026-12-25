@@ -33,6 +33,8 @@ export default function Sidebar(p: Props) {
     (!q || s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) &&
     (!p.zoneFilter || s.zone === p.zoneFilter) &&
     (!p.divisionFilter || s.division === p.divisionFilter));
+  // The full network has ~9.7k stations; cap DOM rows and prompt to refine.
+  const shownStations = stations.slice(0, 300);
 
   return (
     <aside className="sidebar">
@@ -98,8 +100,9 @@ export default function Sidebar(p: Props) {
 
         {p.tab === "stations" && (
           <>
-            <p className="muted">{stations.length} major stations</p>
-            {stations.map((s) => (
+            <p className="muted">{stations.length.toLocaleString()} stations
+              {stations.length > shownStations.length && ` · showing first ${shownStations.length} — refine search or filters`}</p>
+            {shownStations.map((s) => (
               <button key={s.code}
                 className={`list-item${p.selectedStation === s.code ? " selected" : ""}`}
                 onClick={() => p.onSelectStation(s.code)}>

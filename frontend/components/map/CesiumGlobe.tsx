@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { LatLng, RouteGeometry, StationListItem, ZoneInfo } from "../../lib/types";
 
 export interface MapSettings {
@@ -63,8 +63,16 @@ export default function CesiumGlobe(p: Props) {
   const CesiumRef = useRef<any>(null);
   const trainEntities = useRef<Map<string, any>>(new Map());
   const trainModels = useRef<Map<string, any[]>>(new Map());
-  const stationEntities = useRef<Map<string, any>>(new Map());
+  // Stations: a single PointPrimitiveCollection holds all station points
+  // (fast at the real ~9.7k scale); labels/3D boxes are view-culled
+  // subsets created only when zoomed in (refreshVisibleStations).
+  const stationPoints = useRef<any>(null);
+  const stationLabels = useRef<Map<string, any>>(new Map());
   const stationBoxes = useRef<Map<string, any>>(new Map());
+  const selectedStationEnt = useRef<any>(null);
+  const stationByCode = useRef<Map<string, StationListItem>>(new Map());
+  const stationsRef = useRef<StationListItem[]>([]);
+  stationsRef.current = p.stations;
   const routeEntities = useRef<Map<string, any>>(new Map());
   const zoneEntities = useRef<any[]>([]);
   const boundaryDs = useRef<any>(null);
@@ -90,10 +98,75 @@ export default function CesiumGlobe(p: Props) {
   const propsRef = useRef(p);
   propsRef.current = p;
 
+  // View-culled station labels/boxes: only stations inside the camera
+  // rectangle get a label entity (cap 150) / 3D box entity (cap 120),
+  // and only below the zoom thresholds. All station points live in one
+  // PointPrimitiveCollection (see the routes/stations rebuild effect).
+  const refreshVisibleStations = useCallback(() => {
+    const viewer = viewerRef.current, Cesium = CesiumRef.current;
+    if (!viewer || !Cesium) return;
+    const s = settingsRef.current;
+    const altitude = viewer.camera.positionCartographic?.height ?? 5_000_000;
+    const wantLabels = s.labels && s.stations && altitude < 1_200_000;
+    const wantBoxes = s.station3d && s.stations && altitude < 900_000;
+    let visible: StationListItem[] = [];
+    if ((wantLabels || wantBoxes) && stationsRef.current.length) {
+      const rect = viewer.camera.computeViewRectangle();
+      if (rect) {
+        const toDeg = 180 / Math.PI;
+        const margin = 0.02 * toDeg;
+        const wD = Math.max(-180, rect.west * toDeg - margin);
+        const eD = Math.min(180, rect.east * toDeg + margin);
+        const sD = rect.south * toDeg - margin;
+        const nD = rect.north * toDeg + margin;
+        const cLat = (sD + nD) / 2, cLng = (wD + eD) / 2;
+        visible = stationsRef.current
+          .filter((st) => st.latitude >= sD && st.latitude <= nD && st.longitude >= wD && st.longitude <= eD)
+          .sort((a, b) =>
+            (a.latitude - cLat) ** 2 + (a.longitude - cLng) ** 2 -
+            (b.latitude - cLat) ** 2 - (b.longitude - cLng) ** 2);
+      }
+    }
+    const labelCodes = new Set((wantLabels ? visible.slice(0, 150) : []).map((st) => st.code));
+    const boxCodes = new Set((wantBoxes ? visible.slice(0, 120) : []).map((st) => st.code));
+    stationLabels.current.forEach((ent, code) => {
+      if (!labelCodes.has(code)) { viewer.entities.remove(ent); stationLabels.current.delete(code); }
+    });
+    labelCodes.forEach((code) => {
+      if (stationLabels.current.has(code)) return;
+      const st = stationByCode.current.get(code);
+      if (!st) return;
+      stationLabels.current.set(code, viewer.entities.add({
+        name: `station:${code}`,
+        position: Cesium.Cartesian3.fromDegrees(st.longitude, st.latitude, 15000),
+        label: { text: code, font: "11px sans-serif", fillColor: Cesium.Color.WHITE,
+          style: Cesium.LabelStyle.FILL_AND_BACKGROUND, backgroundColor: Cesium.Color.BLACK.withAlpha(0.5),
+          pixelOffset: new Cesium.Cartesian2(0, -12) },
+      }));
+    });
+    stationBoxes.current.forEach((ent, code) => {
+      if (!boxCodes.has(code)) { viewer.entities.remove(ent); stationBoxes.current.delete(code); }
+    });
+    boxCodes.forEach((code) => {
+      if (stationBoxes.current.has(code)) return;
+      const st = stationByCode.current.get(code);
+      if (!st) return;
+      stationBoxes.current.set(code, viewer.entities.add({
+        name: `station:${code}`,
+        position: Cesium.Cartesian3.fromDegrees(st.longitude, st.latitude, 0),
+        box: { dimensions: new Cesium.Cartesian3(1600, 900, 300 + (st.platform_count || 2) * 90),
+          material: Cesium.Color.CYAN.withAlpha(0.5), outline: true, outlineColor: Cesium.Color.CYAN },
+      }));
+    });
+    viewer.scene.requestRender();
+  }, []);
+
   // --- initialise viewer once ---
   useEffect(() => {
     let cancelled = false;
     let raf = 0;
+    let visTimer: ReturnType<typeof setTimeout> | null = null;
+    let camListener: (() => void) | null = null;
     (async () => {
       try {
         const Cesium = await loadCesium();
@@ -115,6 +188,12 @@ export default function CesiumGlobe(p: Props) {
           destination: Cesium.Rectangle.fromDegrees(67.5, 5.5, 98.5, 38.5),
         });
         viewerRef.current = viewer;
+        // Refresh view-culled station labels/boxes after camera moves.
+        camListener = () => {
+          if (visTimer) clearTimeout(visTimer);
+          visTimer = setTimeout(() => refreshVisibleStations(), 200);
+        };
+        viewer.camera.changed.addEventListener(camListener);
 
         try {
           const ds = await Cesium.GeoJsonDataSource.load("/india.geojson", { stroke: Cesium.Color.CYAN, fill: Cesium.Color.CYAN.withAlpha(0.05), strokeWidth: 3 });
@@ -214,14 +293,8 @@ export default function CesiumGlobe(p: Props) {
           } else {
             prevFollowCart.current = null;
           }
-          // Station labels + 3D station blocks only when zoomed in.
-          const showStationDetail = altitude < 1_200_000;
-          stationEntities.current.forEach((ent) => {
-            if (ent.label) ent.label.show = new CesiumNow.ConstantProperty(settingsRef.current.labels && showStationDetail);
-          });
-          stationBoxes.current.forEach((ent) => {
-            ent.show = settingsRef.current.station3d && altitude < 900_000;
-          });
+          // Station labels/3D boxes are view-culled subsets refreshed on
+          // camera change (refreshVisibleStations) — no per-frame work here.
           viewer.scene.requestRender();
         };
         step();
@@ -233,6 +306,10 @@ export default function CesiumGlobe(p: Props) {
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
+      if (visTimer) clearTimeout(visTimer);
+      if (camListener) {
+        try { viewerRef.current?.camera?.changed?.removeEventListener(camListener); } catch { /* ignore */ }
+      }
       try { viewerRef.current?.destroy(); } catch { /* ignore */ }
       viewerRef.current = null;
     };
@@ -278,7 +355,7 @@ export default function CesiumGlobe(p: Props) {
     // train markers never flicker or disappear between polls.
     const signature =
       p.routes.map((r) => `${r.train_number}:${r.source}:${r.points.length}:${r.points[0]?.join(",") ?? ""}`).join("|") +
-      "#" + p.stations.map((s) => s.code).join(",") +
+      "#" + p.stations.length + ":" + (p.stations[0]?.code ?? "") + ":" + (p.stations[p.stations.length - 1]?.code ?? "") +
       "#" + p.zones.map((z) => z.code).join(",") +
       "#" + (p.selectedTrain ?? "");
     if (signature === builtSignature.current) return;
@@ -286,8 +363,14 @@ export default function CesiumGlobe(p: Props) {
     viewer.entities.removeAll();
     trainEntities.current.clear();
     trainModels.current.clear();
-    stationEntities.current.clear();
+    stationLabels.current.clear();
     stationBoxes.current.clear();
+    selectedStationEnt.current = null;
+    if (stationPoints.current) {
+      viewer.scene.primitives.remove(stationPoints.current);
+      stationPoints.current = null;
+    }
+    stationByCode.current = new Map(p.stations.map((s) => [s.code, s]));
     routeEntities.current.clear();
     zoneEntities.current = [];
     categoryByTrain.current.clear();
@@ -320,26 +403,21 @@ export default function CesiumGlobe(p: Props) {
       });
       zoneEntities.current.push(ent);
     });
+    // All station points in one primitive collection (single draw call;
+    // per-station entities for ~9.7k stations would bog down the globe).
+    // Labels/3D boxes for the visible subset are added by
+    // refreshVisibleStations when zoomed in.
+    const stationColl = new Cesium.PointPrimitiveCollection();
     for (const s of p.stations) {
-      const ent = viewer.entities.add({
-        name: `station:${s.code}`,
+      stationColl.add({
         position: Cesium.Cartesian3.fromDegrees(s.longitude, s.latitude, 15000),
-        point: { pixelSize: 7, color: Cesium.Color.CYAN, outlineColor: Cesium.Color.BLACK, outlineWidth: 1 },
-        label: { text: s.code, font: "11px sans-serif", fillColor: Cesium.Color.WHITE,
-          style: Cesium.LabelStyle.FILL_AND_BACKGROUND, backgroundColor: Cesium.Color.BLACK.withAlpha(0.5),
-          pixelOffset: new Cesium.Cartesian2(0, -12), show: false },
+        color: Cesium.Color.CYAN, pixelSize: 6,
+        outlineColor: Cesium.Color.BLACK, outlineWidth: 1,
+        id: { name: `station:${s.code}` },
       });
-      stationEntities.current.set(s.code, ent);
-      // Exaggerated 3D station block (height by platform count), zoom-gated.
-      const box = viewer.entities.add({
-        name: `station:${s.code}`,
-        position: Cesium.Cartesian3.fromDegrees(s.longitude, s.latitude, 0),
-        box: { dimensions: new Cesium.Cartesian3(1600, 900, 300 + (s.platform_count || 2) * 90),
-          material: Cesium.Color.CYAN.withAlpha(0.5), outline: true, outlineColor: Cesium.Color.CYAN },
-      });
-      box.show = false;
-      stationBoxes.current.set(s.code, box);
     }
+    viewer.scene.primitives.add(stationColl);
+    stationPoints.current = stationColl;
     targetPos.current.forEach((pos, num) => {
       displayPos.current.set(num, { ...pos });
       trainEntities.current.set(num, makeTrainPoint(Cesium, viewer, num, pos));
@@ -351,6 +429,28 @@ export default function CesiumGlobe(p: Props) {
     viewer.scene.requestRender();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.routes, p.stations, p.zones, p.selectedTrain, ready]);
+
+  // --- selected-station highlight (recreated after globe rebuilds) ---
+  useEffect(() => {
+    const viewer = viewerRef.current, Cesium = CesiumRef.current;
+    if (!viewer || !Cesium || !ready) return;
+    if (selectedStationEnt.current) {
+      viewer.entities.remove(selectedStationEnt.current);
+      selectedStationEnt.current = null;
+    }
+    if (!p.selectedStation) return;
+    const s = stationByCode.current.get(p.selectedStation);
+    if (!s) return;
+    selectedStationEnt.current = viewer.entities.add({
+      name: `station:${s.code}`,
+      position: Cesium.Cartesian3.fromDegrees(s.longitude, s.latitude, 20000),
+      point: { pixelSize: 14, color: Cesium.Color.YELLOW, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
+      label: { text: s.code, font: "bold 12px sans-serif", fillColor: Cesium.Color.WHITE,
+        style: Cesium.LabelStyle.FILL_AND_BACKGROUND, backgroundColor: Cesium.Color.BLACK.withAlpha(0.65),
+        pixelOffset: new Cesium.Cartesian2(0, -18), show: settingsRef.current.labels },
+    });
+    viewer.scene.requestRender();
+  }, [p.selectedStation, p.stations, ready]);
 
   // --- live position targets (+ replay override) ---
   useEffect(() => {
@@ -376,9 +476,7 @@ export default function CesiumGlobe(p: Props) {
       }
       // Label visibility is altitude-gated in the animation loop/applySettings.
     });
-    stationEntities.current.forEach((ent, code) => {
-      if (ent.point) ent.point.pixelSize = new Cesium.ConstantProperty(code === p.selectedStation ? 13 : 7);
-    });
+    // Selected-station highlight is managed by its own effect above.
     viewer.scene.requestRender();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.positions, p.replayPosition, p.selectedTrain, p.selectedStation, p.settings.trainModels, p.settings.labels, ready]);
@@ -389,7 +487,11 @@ export default function CesiumGlobe(p: Props) {
     if (!viewer || !Cesium) return;
     const s = settingsRef.current;
     routeEntities.current.forEach((ent) => { ent.show = s.routes; });
-    stationEntities.current.forEach((ent) => { ent.show = s.stations; });
+    if (stationPoints.current) stationPoints.current.show = s.stations;
+    if (selectedStationEnt.current?.label) {
+      selectedStationEnt.current.label.show = new Cesium.ConstantProperty(s.labels);
+    }
+    refreshVisibleStations();
     zoneEntities.current.forEach((ent) => { ent.show = s.zoneExtents; });
     if (boundaryDs.current) boundaryDs.current.show = s.boundary;
     trainModels.current.forEach((parts) => parts.forEach((b: any) => { b.show = s.trainModels; }));
@@ -451,7 +553,7 @@ export default function CesiumGlobe(p: Props) {
       <div ref={hostRef} className="cesium-host" />
       <div className="map-legend">
         <b>India</b> · <b style={{ color: "#fb923c" }}>● {p.positions.size} trains on map</b> (orange = running, red = delayed ≥30m, yellow = selected; click a marker)
-        <br />blue lines = schematic routes · cyan dots = stations
+        <br />blue lines = schematic routes · cyan dots = stations ({p.stations.length.toLocaleString()})
         {p.settings.trainModels && <> · train models exaggerated scale</>}
         {p.settings.zoneExtents && <> · zone hulls indicative, not official boundaries</>}
       </div>

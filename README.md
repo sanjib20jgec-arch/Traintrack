@@ -5,10 +5,13 @@ zones/divisions, major stations, route geometry, live-updating train markers ove
 WebSocket stream, train/station detail panels, alerts, historical replay and national
 statistics.
 
-> **Data provenance:** the network dataset (17 zones, divisions, 107 stations, 111 trains
-> incl. clearly-labelled illustrative MEMU/freight demo services, schedules, alerts) is a
-> **seeded demo dataset** — a sample of India's network (which has ~7,300 stations and
-> thousands of daily trains), simulated locally. It is **not** a live NTES/Indian Railways feed. Train movement is generated locally by
+> **Data provenance:** the real reference network is imported from the open **RailGrid India**
+> dataset (snapshot 2026.12.15): **9,915 station codes (9,742 geocoded), 17,551 train services
+> (15,318 active; 11,888 active services scheduled on a Friday), 19 zones, 68 divisions** —
+> see `GET /api/v1/network/feed-stats` and `backend/scripts/import_railgrid.py`. The moving
+> trains on the globe are a **seeded DEMO simulator fleet (111 trains**, incl. clearly-labelled
+> illustrative MEMU/freight demo services) with simulated telemetry — a sample, labelled in the
+> UI; **not** a live NTES/Indian Railways feed. Train movement is generated locally by
 > a telemetry simulator and recorded as **simulated observations**. This is **not** an NTES or
 > Indian Railways live feed. Route geometry comes from **OpenStreetMap** (`© OpenStreetMap
 > contributors`, ODbL) via the Overpass API; any leg that could not be matched falls back to a
@@ -144,13 +147,13 @@ external/licensed input are explicitly still pending rather than faked.
 | Phase | Status |
 |---|---|
 | 1 Foundation | Done for dev runtime (Next.js 15 + FastAPI + SQLite; plain CSS theme instead of Tailwind; PostGIS migration `backend/migrations/001_postgis.sql` is the production target, not run against live PG here) |
-| 2 Railway infrastructure | Done as DEMO seed: 17 zones, 68 divisions, 107 stations, 111 trains seeded (Eastern Railway included; expanded from the original 17-train/89-station sample — still a demo subset of the real ~7,300-station, thousands-of-trains network); OSM import script done with schematic fallback (run `scripts/import_osm_tracks.py` with internet access to Overpass to replace schematic legs); indicative zone extents (station hulls) added in Phase 9 — official zone boundary polygons still pending an authoritative source |
+| 2 Railway infrastructure | Done: real reference network imported from RailGrid India (snapshot 2026.12.15) — 19 zones, 68 divisions, 9,744 geocoded stations in DB (9,915 codes in feed; 173 without coordinates skipped, never interpolated), 17,551 train services as reference/timetable data (`feed_trains`; see `/network/feed-stats`); the moving fleet remains the seeded 111-train DEMO simulator — positions are simulated, never NTES; OSM import script done with schematic fallback (run `scripts/import_osm_tracks.py` with internet access to Overpass to replace schematic legs); indicative zone extents (station hulls) added in Phase 9 — official zone boundary polygons still pending an authoritative source |
 | 3 Train data engine | Done for DEMO: provider registry + health, observation archive, freshness, binary WS, rate limiting; NTES ingestion not connected (no authorized feed configured; provider is disabled/unconfigured, scraping is out of scope per requirements); cache is in-process (Redis is the optional `prod` profile) |
 | 4 3D train engine | Track-based positioning along route geometry (schematic until OSM import), client-side interpolation, heading and camera fly-to done; Phase 9 adds procedural 3D train models (loco + coaches, exaggerated scale, toggleable) — a sourced GLTF asset can replace them later |
 | 5 Dashboards | Done: train panel with speedometer + journey stops, station panel with explicit arrivals/departures split and ETAs, search + zone/status filters |
 | 6 National intelligence | Done: analytics API + charts UI (delay/zone/category distributions, station traffic, punctuality) |
 | 7 Advanced features | Done: 30-minute replay (recorded simulated archive, reconstructed fallback), alerts with dedup/resolve, mobile layout, zoom-gated 3D station blocks (Phase 9); weather layer framework added in Phase 9 (Open-Meteo, disabled by default — enable with `BR3D_WEATHER_ENABLED=true`) |
-| 8 Testing & deployment | Done: backend pytest suite (temp DB; 21 tests after Phase 10 incl. geographic-accuracy/performance) + frontend vitest suite; Dockerfiles fixed (see below) but images not built/verified in the dev sandbox (no Docker there) |
+| 8 Testing & deployment | Done: backend pytest suite (temp DB; 24 tests incl. geographic-accuracy, dataset-scale and RailGrid-import tests) + frontend vitest suite; Dockerfiles fixed (see below) but images not built/verified in the dev sandbox (no Docker there) |
 | 9 Map/model upgrades + hardening | Done: map-settings panel (persisted in browser) with layer toggles + Esri/OSM basemap switch, indicative zone-extent hulls, procedural train models, 3D station blocks, weather endpoint/panel (never fabricates data), optional write-API key (`BR3D_WRITE_API_KEY` → `X-API-Key` on alert writes), GitHub Actions CI (`.github/workflows/ci.yml`) |
 | 10 Code-only completion | Done: division filter (API `GET /stations/?division=` + sidebar stations-tab select, 300ms debounced search), continuous camera follow-lock for the selected train, category-specific procedural train models (rajdhani/shatabdi/duronto/express/freight specs via `/routes` category), auto-alert rules (simulator delay ≥30m creates deduped `[AUTO]` alert, auto-resolves below 5m), freshness chart in analytics, deep-link routes (`/train/[number]`, `/station/[code]`, `/zones`, `/historical?train=`), geographic-accuracy + geometry-performance backend tests and vitest frontend tests (frame codec, position merging) |
 

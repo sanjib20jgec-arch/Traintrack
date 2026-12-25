@@ -25,7 +25,7 @@ def _shift(hhmm: str | None, delay: int) -> str | None:
 @router.get("/")
 def list_stations(search: str = "", zone: str = "", division: str = "",
                   page: int = Query(1, ge=1),
-                  page_size: int = Query(50, ge=1, le=500, alias="pageSize")):
+                  page_size: int = Query(50, ge=1, le=10000, alias="pageSize")):
     with db_session() as conn:
         rows = conn.execute(
             "SELECT s.*, z.code AS zone_code, z.name AS zone_name,"

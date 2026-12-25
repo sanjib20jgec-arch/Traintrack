@@ -38,7 +38,7 @@ def test_health(client):
 def test_overview_and_analytics(client):
     ov = client.get("/api/v1/overview").json()
     assert ov["total_trains"] >= 17
-    assert ov["total_zones"] == 17
+    assert ov["total_zones"] >= 17
     assert ov["total_stations"] >= 55
     an = client.get("/api/v1/analytics").json()
     assert sum(b["count"] for b in an["delay_distribution"]) == ov["total_trains"]

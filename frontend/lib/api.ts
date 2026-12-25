@@ -1,5 +1,5 @@
 import type {
-  Analytics, HistoricalSession, Overview, RailAlert, RouteGeometry,
+  Analytics, FeedStats, HistoricalSession, Overview, RailAlert, RouteGeometry,
   StationDetail, TrainDetail, WeatherResponse, ZoneInfo,
 } from "./types";
 
@@ -18,7 +18,8 @@ export const api = {
   historical: (n: string, minutes = 30) =>
     getJson<HistoricalSession>(`/api/v1/trains/historical/session?train_number=${n}&minutes=${minutes}`),
   stations: () => getJson<{ stations: import("./types").StationListItem[]; total: number }>(
-    "/api/v1/stations/?pageSize=500"),
+    "/api/v1/stations/?pageSize=10000"),
+  feedStats: () => getJson<FeedStats>("/api/v1/network/feed-stats"),
   station: (code: string) => getJson<StationDetail>(`/api/v1/stations/${code}`),
   alerts: () => getJson<{ alerts: RailAlert[]; total: number; active: number }>("/api/v1/alerts/"),
   createAlert: async (body: Record<string, string>) => {

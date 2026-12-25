@@ -62,7 +62,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab }: 
   const zones = useMemo(
     () => Array.from(new Set(data.trains.map((t) => t.zone))).sort(), [data.trains]);
   const divisions = useMemo(
-    () => Array.from(new Set(data.stations.map((s) => s.division))).sort(), [data.stations]);
+    () => Array.from(new Set(data.stations.map((s) => s.division).filter(Boolean))).sort(), [data.stations]);
 
   const positions = useMemo(
     () => mergePositions(data.trains, telemetry.live), [data.trains, telemetry.live]);
@@ -135,6 +135,11 @@ export default function Dashboard({ initialTrain, initialStation, initialTab }: 
           <span className={`conn-dot${telemetry.connected ? " on" : ""}`} /> WS
         </span>
         {ov && <span className="stat-chip"><b>{ov.total_trains}</b> trains · <b>{ov.on_time_pct}%</b> on-time · avg <b>{ov.average_delay_minutes}m</b></span>}
+        {data.feedStats?.available && (
+          <span className="stat-chip" title={`Verified real network — RailGrid India snapshot ${data.feedStats.snapshot}. Reference/timetable data; live positions shown are the DEMO simulator fleet only.`}>
+            Real network: <b>{data.feedStats.train_services.toLocaleString()}</b> services · <b>{data.feedStats.railgrid_station_codes.toLocaleString()}</b> stations
+          </span>
+        )}
         <span className="stat-chip">{data.lastUpdated ? data.lastUpdated.toLocaleTimeString() : "…"}</span>
       </header>
 
@@ -203,8 +208,14 @@ export default function Dashboard({ initialTrain, initialStation, initialTab }: 
         <span><b>{ov?.total_stations ?? "—"}</b> stations</span>
         <span><b>{ov?.total_zones ?? "—"}</b> zones</span>
         <span>Fresh: <b>{ov?.data_freshness?.fresh ?? "—"}</b></span>
+        {data.feedStats?.available && (
+          <>
+            <span><b>{data.feedStats.train_services.toLocaleString()}</b> real train services (RailGrid {data.feedStats.snapshot})</span>
+            <span><b>{data.feedStats.active_scheduled_friday.toLocaleString()}</b> active Fri (real timetable)</span>
+          </>
+        )}
         <span className="spacer" />
-        <span>Geometry © OpenStreetMap contributors (schematic until OSM import) · Imagery: Esri World Imagery · CesiumJS</span>
+        <span>Reference data: RailGrid India snapshot 2026.12.15 (Datameet stations · eRail train catalogue) · Geometry © OpenStreetMap contributors (schematic until OSM import) · Imagery: Esri World Imagery · CesiumJS</span>
       </footer>
     </div>
   );
