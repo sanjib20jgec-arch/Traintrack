@@ -30,6 +30,8 @@ interface Props {
   zones: ZoneInfo[];
   positions: Map<string, LatLng>;
   headings: Map<string, number>;
+  /** train_number -> delay minutes (running orange, delayed >=30m red) */
+  delays: Map<string, number>;
   selectedTrain: string | null;
   selectedStation: string | null;
   replayPosition: (LatLng & { train_number: string }) | null;
@@ -71,6 +73,10 @@ export default function CesiumGlobe(p: Props) {
   const displayPos = useRef<Map<string, LatLng>>(new Map());
   const headingsRef = useRef<Map<string, number>>(new Map());
   const categoryByTrain = useRef<Map<string, string>>(new Map());
+  const delaysRef = useRef<Map<string, number>>(new Map());
+  delaysRef.current = p.delays;
+  const builtSignature = useRef<string>("");
+  const sizeBucket = useRef<string>("");
   const selectedTrainRef = useRef<string | null>(p.selectedTrain);
   selectedTrainRef.current = p.selectedTrain;
   const prevFollowCart = useRef<any>(null);
@@ -147,7 +153,7 @@ export default function CesiumGlobe(p: Props) {
             const cur = { lat, lng };
             displayPos.current.set(num, cur);
             const ent = trainEntities.current.get(num);
-            if (ent) ent.position = CesiumNow.Cartesian3.fromDegrees(lng, lat, 25000);
+            if (ent) ent.position = CesiumNow.Cartesian3.fromDegrees(lng, lat, 30000);
             // Procedural train model: loco + 3 coaches (exaggerated scale for
             // national-view visibility; a sourced GLTF asset can replace it).
             const parts = trainModels.current.get(num);
@@ -166,6 +172,20 @@ export default function CesiumGlobe(p: Props) {
               });
             }
           });
+          // Altitude-adaptive marker size so trains stay prominent at
+          // national zoom and proportionate when zoomed in.
+          const bucket = altitude < 300_000 ? 0 : altitude < 1_500_000 ? 1 : 2;
+          const bucketKey = `${bucket}:${selectedTrainRef.current ?? ""}`;
+          if (bucketKey !== sizeBucket.current) {
+            sizeBucket.current = bucketKey;
+            const base = [15, 18, 22][bucket];
+            trainEntities.current.forEach((ent, num) => {
+              if (ent.point) {
+                ent.point.pixelSize = new CesiumNow.ConstantProperty(
+                  base + (num === selectedTrainRef.current ? 7 : 0));
+              }
+            });
+          }
           // Camera follow-lock: translate the camera by the selected
           // train's movement each frame (only once reasonably zoomed in,
           // so it does not fight the fly-to animation).
@@ -212,14 +232,22 @@ export default function CesiumGlobe(p: Props) {
     };
   }, []);
 
+  const trainColor = (Cesium: any, num: string) => {
+    if (num === selectedTrainRef.current) return Cesium.Color.YELLOW;
+    return (delaysRef.current.get(num) ?? 0) >= 30 ? Cesium.Color.RED : Cesium.Color.ORANGE;
+  };
+
   const makeTrainPoint = (Cesium: any, viewer: any, num: string, pos: LatLng) =>
     viewer.entities.add({
       name: `train:${num}`,
-      position: Cesium.Cartesian3.fromDegrees(pos.lng, pos.lat, 25000),
-      point: { pixelSize: 13, color: Cesium.Color.ORANGE, outlineColor: Cesium.Color.WHITE, outlineWidth: 2 },
-      label: { text: num, font: "bold 12px sans-serif", fillColor: Cesium.Color.WHITE,
-        style: Cesium.LabelStyle.FILL_AND_BACKGROUND, backgroundColor: Cesium.Color.BLACK.withAlpha(0.55),
-        pixelOffset: new Cesium.Cartesian2(0, -20), showBackground: true },
+      position: Cesium.Cartesian3.fromDegrees(pos.lng, pos.lat, 30000),
+      // Large high-contrast marker: always visible at national zoom.
+      point: { pixelSize: 19, color: trainColor(Cesium, num),
+        outlineColor: Cesium.Color.WHITE, outlineWidth: 3,
+        heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND },
+      label: { text: num, font: "bold 13px sans-serif", fillColor: Cesium.Color.WHITE,
+        style: Cesium.LabelStyle.FILL_AND_BACKGROUND, backgroundColor: Cesium.Color.BLACK.withAlpha(0.65),
+        pixelOffset: new Cesium.Cartesian2(0, -26), showBackground: true },
     });
 
   const makeTrainModel = (Cesium: any, viewer: any, num: string, pos: LatLng, category = "") => {
@@ -239,6 +267,16 @@ export default function CesiumGlobe(p: Props) {
   useEffect(() => {
     const viewer = viewerRef.current, Cesium = CesiumRef.current;
     if (!viewer || !Cesium || !ready) return;
+    // REST polling delivers fresh array identities every 5s; only rebuild
+    // route/station/zone entities when their actual content changes, so
+    // train markers never flicker or disappear between polls.
+    const signature =
+      p.routes.map((r) => `${r.train_number}:${r.source}:${r.points.length}:${r.points[0]?.join(",") ?? ""}`).join("|") +
+      "#" + p.stations.map((s) => s.code).join(",") +
+      "#" + p.zones.map((z) => z.code).join(",") +
+      "#" + (p.selectedTrain ?? "");
+    if (signature === builtSignature.current) return;
+    builtSignature.current = signature;
     viewer.entities.removeAll();
     trainEntities.current.clear();
     trainModels.current.clear();
@@ -249,8 +287,11 @@ export default function CesiumGlobe(p: Props) {
     categoryByTrain.current.clear();
     for (const r of p.routes) {
       categoryByTrain.current.set(r.train_number, r.category || "");
+      // Routes are sky-blue so the orange/red train markers stand out
+      // against them instead of blending into their own route lines.
       const color = r.source === "osm" ? Cesium.Color.LIME
-        : r.source === "mixed" ? Cesium.Color.YELLOW : Cesium.Color.ORANGE;
+        : r.source === "mixed" ? Cesium.Color.YELLOW
+        : Cesium.Color.fromCssColorString("#38bdf8");
       const cart = r.points.map(([lng, lat]) => Cesium.Cartesian3.fromDegrees(lng, lat, 12000));
       const ent = viewer.entities.add({
         name: `train:${r.train_number}`,
@@ -303,7 +344,7 @@ export default function CesiumGlobe(p: Props) {
     applySettings();
     viewer.scene.requestRender();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.routes, p.stations, p.zones, ready]);
+  }, [p.routes, p.stations, p.zones, p.selectedTrain, ready]);
 
   // --- live position targets (+ replay override) ---
   useEffect(() => {
@@ -321,12 +362,12 @@ export default function CesiumGlobe(p: Props) {
       }
     });
     trainEntities.current.forEach((ent, num) => {
-      const isSel = num === p.selectedTrain;
-      if (ent.point) ent.point.pixelSize = new Cesium.ConstantProperty(isSel ? 19 : 13);
+      // Every running train stays visible as a marker at all times —
+      // even with 3D models on (boxes are sub-pixel at national zoom).
+      ent.show = true;
       if (ent.point?.color) {
-        ent.point.color = new Cesium.ConstantProperty(isSel ? Cesium.Color.YELLOW : Cesium.Color.ORANGE);
+        ent.point.color = new Cesium.ConstantProperty(trainColor(Cesium, num));
       }
-      ent.show = !p.settings.trainModels || isSel;
       if (ent.label) ent.label.show = new Cesium.ConstantProperty(p.settings.labels);
     });
     stationEntities.current.forEach((ent, code) => {
@@ -399,7 +440,8 @@ export default function CesiumGlobe(p: Props) {
     <>
       <div ref={hostRef} className="cesium-host" />
       <div className="map-legend">
-        <b>India</b> · orange lines = schematic routes · cyan dots = stations · markers = trains (click)
+        <b>India</b> · <b style={{ color: "#fb923c" }}>● {p.positions.size} trains on map</b> (orange = running, red = delayed ≥30m, yellow = selected; click a marker)
+        <br />blue lines = schematic routes · cyan dots = stations
         {p.settings.trainModels && <> · train models exaggerated scale</>}
         {p.settings.zoneExtents && <> · zone hulls indicative, not official boundaries</>}
       </div>

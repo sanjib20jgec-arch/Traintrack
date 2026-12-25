@@ -68,6 +68,12 @@ export default function Dashboard({ initialTrain, initialStation, initialTab }: 
     () => mergePositions(data.trains, telemetry.live), [data.trains, telemetry.live]);
   const headings = useMemo(
     () => mergeHeadings(data.trains, telemetry.live), [data.trains, telemetry.live]);
+  const delays = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of data.trains) map.set(t.train_number, t.delay_minutes);
+    telemetry.live.forEach((f, n) => map.set(n, f.delay_minutes));
+    return map;
+  }, [data.trains, telemetry.live]);
 
   const selectTrain = useCallback((n: string) => {
     setSelectedTrain(n); setSelectedStation(null); setStationDetail(null);
@@ -151,7 +157,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab }: 
         <main className="map-wrap">
           <CesiumGlobe
             routes={data.routes} stations={data.stations} zones={data.zones}
-            positions={positions} headings={headings}
+            positions={positions} headings={headings} delays={delays}
             selectedTrain={selectedTrain} selectedStation={selectedStation}
             replayPosition={replayPosition}
             focusSignal={focusSignal}
