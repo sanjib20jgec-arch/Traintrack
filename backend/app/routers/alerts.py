@@ -31,6 +31,7 @@ def _row(r: sqlite3.Row) -> dict:
     }
 
 
+@router.get("")
 @router.get("/")
 def list_alerts(status: str = "", severity: str = "", reference_id: str = ""):
     q = "SELECT * FROM alerts WHERE 1=1"
@@ -50,6 +51,7 @@ def list_alerts(status: str = "", severity: str = "", reference_id: str = ""):
     return {"alerts": alerts, "total": len(alerts), "active": active}
 
 
+@router.post("", dependencies=[Depends(require_write_key)])
 @router.post("/", dependencies=[Depends(require_write_key)])
 def create_alert(body: AlertCreate):
     with db_session() as conn:

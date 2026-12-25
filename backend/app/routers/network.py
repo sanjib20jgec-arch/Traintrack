@@ -8,12 +8,77 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..config import settings
-from ..database import db_session
+from ..database import dataset_fingerprint, db_session
 from ..simulation import TelemetryHub
 from ..tracks import convex_hull
 from .helpers import freshness_counts, get_hub, train_item
 
 router = APIRouter(tags=["network"])
+
+
+# Derived, dataset-only views (zone extents, per-station traffic) are recomputed
+# only when the reference dataset changes, keyed by a cheap DB fingerprint.
+_DERIVED_CACHE: dict[str, tuple[str, object]] = {}
+
+
+def _derived(conn, key: str, build):
+    fingerprint = dataset_fingerprint(conn)
+    hit = _DERIVED_CACHE.get(key)
+    if hit is not None and hit[0] == fingerprint:
+        return hit[1]
+    value = build(conn)
+    _DERIVED_CACHE[key] = (fingerprint, value)
+    return value
+
+
+def _build_station_traffic(conn) -> list[dict]:
+    """Top stations by scheduled train count.
+
+    One grouped join instead of a correlated subquery per station: the old form
+    stat-scaned train_stops for all ~9.7k stations on every request (445 ms at
+    real scale) just to render the top 10.
+    """
+    return [
+        {"code": r["code"], "name": r["name"], "trains": r["trains"]}
+        for r in conn.execute(
+            "SELECT s.code, s.name, COUNT(ts.station_code) AS trains"
+            " FROM stations s JOIN train_stops ts ON ts.station_code = s.code"
+            " GROUP BY s.code, s.name ORDER BY trains DESC, s.name LIMIT 10"
+        )
+    ]
+
+
+def _build_zones(conn) -> list[dict]:
+    zone_rows = conn.execute("SELECT * FROM railway_zones ORDER BY name").fetchall()
+    out = []
+    for z in zone_rows:
+        divs = conn.execute(
+            "SELECT d.id, d.name, d.code,"
+            " (SELECT COUNT(*) FROM stations s WHERE s.division_id = d.id) AS stations"
+            " FROM railway_divisions d WHERE d.zone_id = ? ORDER BY d.name",
+            (z["id"],),
+        ).fetchall()
+        station_count = conn.execute(
+            "SELECT COUNT(*) FROM stations WHERE zone_id = ?", (z["id"],)).fetchone()[0]
+        train_count = conn.execute(
+            "SELECT COUNT(*) FROM trains WHERE zone_code = ?",
+            (z["code"],)).fetchone()[0]
+        # Indicative extent = convex hull of the zone's seeded stations.
+        # Explicitly NOT an official zone boundary polygon.
+        srows = conn.execute(
+            "SELECT latitude, longitude FROM stations WHERE zone_id = ?",
+            (z["id"],),
+        ).fetchall()
+        hull = convex_hull([(r["latitude"], r["longitude"]) for r in srows])
+        extent = [[lng, lat] for lat, lng in hull]
+        out.append({
+            "id": z["id"], "code": z["code"], "name": z["name"],
+            "station_count": station_count, "train_count": train_count,
+            "extent": extent, "extent_kind": "station_hull_indicative",
+            "divisions": [{"id": d["id"], "name": d["name"], "code": d["code"],
+                           "station_count": d["stations"]} for d in divs],
+        })
+    return out
 
 
 @router.get("/overview")
@@ -54,38 +119,11 @@ def overview(hub: TelemetryHub = Depends(get_hub)):
 
 
 @router.get("/zones")
-def zones(hub: TelemetryHub = Depends(get_hub)):
+def zones():
+    """Zones with divisions and indicative extents (hulls are cached until the
+    station dataset changes; previously every request recomputed 19 hulls)."""
     with db_session() as conn:
-        zone_rows = conn.execute(
-            "SELECT * FROM railway_zones ORDER BY name").fetchall()
-        out = []
-        for z in zone_rows:
-            divs = conn.execute(
-                "SELECT d.id, d.name, d.code,"
-                " (SELECT COUNT(*) FROM stations s WHERE s.division_id = d.id) AS stations"
-                " FROM railway_divisions d WHERE d.zone_id = ? ORDER BY d.name",
-                (z["id"],),
-            ).fetchall()
-            station_count = conn.execute(
-                "SELECT COUNT(*) FROM stations WHERE zone_id = ?", (z["id"],)).fetchone()[0]
-            train_count = conn.execute(
-                "SELECT COUNT(*) FROM trains WHERE zone_code = ?",
-                (z["code"],)).fetchone()[0]
-            # Indicative extent = convex hull of the zone's seeded stations.
-            # Explicitly NOT an official zone boundary polygon.
-            srows = conn.execute(
-                "SELECT latitude, longitude FROM stations WHERE zone_id = ?",
-                (z["id"],),
-            ).fetchall()
-            hull = convex_hull([(r["latitude"], r["longitude"]) for r in srows])
-            extent = [[lng, lat] for lat, lng in hull]
-            out.append({
-                "id": z["id"], "code": z["code"], "name": z["name"],
-                "station_count": station_count, "train_count": train_count,
-                "extent": extent, "extent_kind": "station_hull_indicative",
-                "divisions": [{"id": d["id"], "name": d["name"], "code": d["code"],
-                               "station_count": d["stations"]} for d in divs],
-            })
+        out = _derived(conn, "zones", _build_zones)
     return {"zones": out, "total": len(out)}
 
 
@@ -111,11 +149,7 @@ def routes():
 def analytics(hub: TelemetryHub = Depends(get_hub)):
     with db_session() as conn:
         train_rows = conn.execute("SELECT * FROM trains").fetchall()
-        traffic_rows = conn.execute(
-            "SELECT s.code, s.name,"
-            " (SELECT COUNT(*) FROM train_stops ts WHERE ts.station_code = s.code) AS trains"
-            " FROM stations s ORDER BY trains DESC, s.name LIMIT 10"
-        ).fetchall()
+        station_traffic = _derived(conn, "station_traffic", _build_station_traffic)
     items = [train_item(r, hub) for r in train_rows]
     delays = [i["delay_minutes"] for i in items]
 
@@ -145,10 +179,7 @@ def analytics(hub: TelemetryHub = Depends(get_hub)):
         "category_distribution": [
             {"category": k, "trains": v} for k, v in sorted(cat_dist.items())
         ],
-        "station_traffic": [
-            {"code": r["code"], "name": r["name"], "trains": r["trains"]}
-            for r in traffic_rows
-        ],
+        "station_traffic": station_traffic,
         "data_freshness": freshness_counts(hub),
     }
 

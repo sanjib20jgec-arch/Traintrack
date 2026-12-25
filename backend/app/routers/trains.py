@@ -39,6 +39,7 @@ def historical(
         return historical_session(conn, hub.get(train_number), train_number, minutes)
 
 
+@router.get("")
 @router.get("/")
 def list_trains(
     request: Request,

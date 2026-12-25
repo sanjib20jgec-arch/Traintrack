@@ -426,3 +426,40 @@ Deliberately **not** done in this pass (still open from §3): observation retent
 station filtering + materialised station traffic (H3 b–d), Cesium rebuild-on-select (M1),
 proxy-aware rate limiting (M2), Docker/Compose drift and the frontend runtime image (M6), lint/
 coverage/Docker jobs in CI (M7), and the remaining doc drifts (M8).
+
+---
+
+## 8. Follow-up — storage & scale tier implemented
+
+Second batch from §6. Measured against the real 9,744-station / 17,551-service import.
+
+| Item | Change | Before → after (9,744 stations) |
+|---|---|---|
+| **H3c** station list | `stations.py`: `WHERE`/`ORDER BY`/`LIMIT` now in SQL (with `LIKE … ESCAPE` so `%`/`_` stay literal); `trains_served` computed only for the returned page via one grouped `IN` query; new `stations(name)` index | page fetch **554 → 10.5 ms**, `?search=Delhi` **505 → 12 ms** (42×), `?zone=SR` **~550 → 8 ms** |
+| **H3d** station traffic | `network.py`: correlated subquery per station replaced by one `GROUP BY` join, cached against a dataset fingerprint | `/analytics` **444 → 6.9 ms** |
+| **H3d** zone extents | 19 convex hulls cached by fingerprint (invalidated when stations change) | `/zones` **82 → 6.5 ms** |
+| **H3e** station payload | `/stations/` now returns `ETag` + `Cache-Control: public, max-age=30`; middleware only defaults to `no-store` when a handler didn't set a policy; the frontend station fetch uses the cache | revalidation **304 with 0 bytes**; the 1.9 MB catalog is no longer re-downloaded on reload |
+| **H2** retention | `BR3D_OBSERVATION_RETENTION_HOURS` (default 24, `<=0` disables), `prune_observations()` batches deletes, loop sweeps every ~5 min (tick-rate independent), `observations(observed_at)` index, retention surfaced in `/health` | archive bounded instead of **+1.6 M rows/day forever**; a 3,552-row archive prunes in <10 ms; replay window (≤24 h) untouched |
+| misc | `dataset_fingerprint()` helper (counts + name-length sum) drives both caches and ETags | correctness guard: fingerprint changes on any seed/re-import |
+
+Tests: backend **31 → 38** — SQL filtering/pagination invariants (ordered catalog, page
+disjointness, totals), LIKE-metacharacter escaping, ETag → 304, `station_traffic` equality with a
+direct grouped query, zone-cache invalidation on dataset change, and retention pruning (keeps recent
+rows, `<=0` disables). Frontend tests unchanged (7), `tsc --noEmit` clean, `pyflakes` clean.
+
+### Bonus bug found while verifying the preview (deployment-breaking)
+
+`GET /api/v1/stations/`, `/trains/`, `/alerts/` are called by the frontend **with** a trailing slash.
+Next.js normalises proxied paths and strips it (`308 -> /api/v1/stations?…`), then FastAPI redirects
+the slash-less form back with a **307 to an absolute internal URL**
+(`location: http://127.0.0.1:8000/api/v1/stations/?…`). In a browser that redirect resolves against
+*the user's own machine*, so the station/train/alert lists would fail in production (`next start`,
+Docker, any hosted preview) while appearing fine under `npm run dev`. Fixed by serving the list
+endpoints with **and** without the trailing slash (no redirect at all) and by using the canonical
+slash-less URLs in `lib/api.ts`; covered by `test_list_endpoints_answer_with_and_without_trailing_slash`.
+
+Still open from §3: Cesium full-scene rebuild on selection (M1), proxy-aware rate limiting (M2),
+Docker/Compose drift + frontend runtime image (M6), CI lint/coverage/Docker jobs (M7), doc drifts
+(M8). The full catalog fetch itself remains ~316 ms / 1.9 MB of JSON on a cold load (inherent to
+serialising 9.7k rows; now amortised by the ETag) — trimming fields or adding a `fields=` projection
+is the next lever if that matters.

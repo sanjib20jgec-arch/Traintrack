@@ -84,6 +84,13 @@ CREATE INDEX IF NOT EXISTS idx_observations_train_time
 -- train_stops.station_code; without this the catalog-wide counts full-scan.
 CREATE INDEX IF NOT EXISTS idx_train_stops_station
     ON train_stops(station_code);
+-- Retention pruning deletes by timestamp alone (the train_number index cannot
+-- serve that predicate).
+CREATE INDEX IF NOT EXISTS idx_observations_time
+    ON observations(observed_at);
+-- Station list is ordered by name and paged in SQL.
+CREATE INDEX IF NOT EXISTS idx_stations_name
+    ON stations(name);
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reference_type TEXT NOT NULL,
@@ -119,6 +126,25 @@ def db_session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         conn.commit()
     finally:
         conn.close()
+
+
+def dataset_fingerprint(conn: sqlite3.Connection) -> str:
+    """Cheap fingerprint of the reference dataset (changes on seed/re-import).
+
+    Used to key in-process caches of derived station data (zone extents,
+    per-station traffic) and to build ETags. Queries are count/sum only, so
+    this stays in the low milliseconds even at the full ~9.7k-station scale.
+    """
+    row = conn.execute(
+        "SELECT (SELECT COUNT(*) FROM stations),"
+        " (SELECT COALESCE(MAX(rowid), 0) FROM stations),"
+        " (SELECT COALESCE(SUM(LENGTH(name)), 0) FROM stations),"
+        " (SELECT COUNT(*) FROM train_stops),"
+        " (SELECT COUNT(*) FROM trains),"
+        " (SELECT COUNT(*) FROM railway_zones),"
+        " (SELECT COUNT(*) FROM railway_divisions)"
+    ).fetchone()
+    return ":".join(str(v) for v in row)
 
 
 def init_db(conn: sqlite3.Connection) -> None:
