@@ -63,6 +63,7 @@ interface Props {
   train: TrainDetail | null;
   station: StationDetail | null;
   overview: Overview | null;
+  autoPlayReplay?: boolean;
   onClose: () => void;
   onSelectStation: (c: string) => void;
   onReplay: (pos: (LatLng & { train_number: string }) | null) => void;
@@ -82,7 +83,16 @@ export default function DetailPanel(p: Props) {
     p.onReplay(null);
     if (!trainNo) return;
     let alive = true;
-    api.historical(trainNo, 30).then((s) => { if (alive) { setSession(s); setIdx(Math.max(0, s.points.length - 1)); } }).catch(() => {});
+    api.historical(trainNo, 30).then((s) => {
+      if (!alive) return;
+      setSession(s);
+      if (p.autoPlayReplay && s.points.length >= 2) {
+        setIdx(0);
+        setPlaying(true);
+      } else {
+        setIdx(Math.max(0, s.points.length - 1));
+      }
+    }).catch(() => {});
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trainNo]);

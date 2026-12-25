@@ -2,26 +2,15 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..database import db_session
 from ..ingestion import historical_session
 from ..simulation import TelemetryHub
-from .helpers import get_hub, train_item
+from .helpers import get_hub, shift_hhmm, train_item
 
 router = APIRouter(prefix="/trains", tags=["trains"])
-
-
-def _shift_time(hhmm: str | None, delay_minutes: int) -> str | None:
-    if not hhmm:
-        return None
-    try:
-        base = datetime(2026, 1, 1, int(hhmm[:2]), int(hhmm[3:5]))
-    except (ValueError, IndexError):
-        return hhmm
-    return (base + timedelta(minutes=int(delay_minutes))).strftime("%H:%M")
 
 
 @router.get("/historical/session")
@@ -39,7 +28,8 @@ def historical(
         return historical_session(conn, hub.get(train_number), train_number, minutes)
 
 
-@router.get("/")
+@router.get("")
+@router.get("/", include_in_schema=False)
 def list_trains(
     request: Request,
     search: str = "",
@@ -129,8 +119,8 @@ def train_detail(train_number: str, hub: TelemetryHub = Depends(get_hub)):
             "latitude": s["latitude"], "longitude": s["longitude"],
             "scheduled_arrival": s["scheduled_arrival"],
             "scheduled_departure": s["scheduled_departure"],
-            "estimated_arrival": _shift_time(s["scheduled_arrival"], delay),
-            "estimated_departure": _shift_time(s["scheduled_departure"], delay),
+            "estimated_arrival": shift_hhmm(s["scheduled_arrival"], delay),
+            "estimated_departure": shift_hhmm(s["scheduled_departure"], delay),
             "distance_km": s["distance_km"], "status": state,
             "eta_minutes": eta_min, "delay_minutes": delay,
         })

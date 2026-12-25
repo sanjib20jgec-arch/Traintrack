@@ -358,3 +358,73 @@ def test_page_size_alias_is_rejected(client):
     r = client.get("/api/v1/trains/?page_size=100000")
     assert r.json()["pageSize"] <= 500  # unknown param ignored, cap still enforced
     assert client.get("/api/v1/trains/", params={"pageSize": 100000}).status_code == 422
+
+
+def test_list_endpoints_accept_without_trailing_slash_no_redirect(client):
+    """Next.js proxy strips trailing slashes; FastAPI must not 307-redirect to backend host."""
+    for path in ("/api/v1/trains", "/api/v1/trains/", "/api/v1/stations", "/api/v1/stations/",
+                 "/api/v1/alerts", "/api/v1/alerts/"):
+        r = client.get(path, follow_redirects=False)
+        assert r.status_code == 200, f"{path} returned {r.status_code}"
+
+
+def test_prune_observations_respects_retention_hours(client):
+    from datetime import datetime, timedelta, timezone
+
+    from app.database import db_session
+    from app.ingestion import prune_observations
+
+    now = datetime.now(timezone.utc)
+    old_ts = (now - timedelta(hours=72)).isoformat()
+    fresh_ts = (now - timedelta(hours=1)).isoformat()
+    with db_session() as conn:
+        conn.execute("DELETE FROM observations")
+        conn.execute(
+            "INSERT INTO observations(train_number, latitude, longitude, speed_kmh,"
+            " heading, delay_minutes, observed_at, source)"
+            " VALUES ('12951', 20.0, 75.0, 90.0, 0.0, 0, ?, 'simulator')",
+            (old_ts,),
+        )
+        conn.execute(
+            "INSERT INTO observations(train_number, latitude, longitude, speed_kmh,"
+            " heading, delay_minutes, observed_at, source)"
+            " VALUES ('12951', 20.1, 75.1, 90.0, 0.0, 0, ?, 'simulator')",
+            (fresh_ts,),
+        )
+        conn.commit()
+        deleted = prune_observations(conn, 48.0)
+        remaining = conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+    assert deleted == 1
+    assert remaining == 1
+
+
+def test_rate_limiter_evicts_when_full():
+    from app.ratelimit import TokenBucketLimiter
+
+    lim = TokenBucketLimiter(capacity=5, refill_per_second=1.0, max_buckets=3, stale_seconds=0.0)
+    for i in range(10):
+        assert lim.allow(f"10.0.0.{i}")
+    assert len(lim._buckets) <= 3
+
+
+def test_shift_hhmm_midnight_rollover():
+    from app.routers.helpers import shift_hhmm
+
+    assert shift_hhmm("10:15", 20) == "10:35"
+    assert shift_hhmm("22:30", 120) == "00:30 (+1d)"
+    assert shift_hhmm(None, 30) is None
+
+
+def test_create_alert_rejects_invalid_severity_or_reference_type(client):
+    r1 = client.post("/api/v1/alerts", json={
+        "reference_type": "invalid", "reference_id": "12951",
+        "severity": "medium", "title": "Bad ref",
+    })
+    assert r1.status_code == 422
+    r2 = client.post("/api/v1/alerts", json={
+        "reference_type": "train", "reference_id": "12951",
+        "severity": "Hihg", "title": "Typo severity",
+    })
+    assert r2.status_code == 422
+
+

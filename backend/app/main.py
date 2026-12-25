@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .database import connect, init_db, seed_if_empty
-from .ingestion import evaluate_auto_alerts, provider_health, record_observations
+from .ingestion import evaluate_auto_alerts, provider_health, prune_observations, record_observations
 from .middleware import RailMiddleware
 from .routers import alerts, network, stations, trains
 from .routers.helpers import freshness_counts
@@ -38,6 +38,8 @@ async def simulator_loop() -> None:
                 with contextlib.closing(connect()) as conn:
                     record_observations(conn, snapshot)
                     evaluate_auto_alerts(conn, snapshot)
+                    if hub.tick_count % 150 == 0:
+                        prune_observations(conn, settings.observation_retention_hours)
             await hub.broadcast(hub.encode_all())
         except asyncio.CancelledError:
             raise

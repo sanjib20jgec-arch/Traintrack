@@ -32,9 +32,10 @@ interface Props {
   initialTrain?: string | null;
   initialStation?: string | null;
   initialTab?: Tab;
+  initialAutoPlayReplay?: boolean;
 }
 
-export default function Dashboard({ initialTrain, initialStation, initialTab }: Props) {
+export default function Dashboard({ initialTrain, initialStation, initialTab, initialAutoPlayReplay }: Props) {
   const data = useRailData();
   const telemetry = useTelemetry();
   const [tab, setTab] = useState<Tab>(initialTab ?? "trains");
@@ -201,6 +202,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab }: 
 
         <DetailPanel
           train={shownTrain} station={stationDetail} overview={ov}
+          autoPlayReplay={Boolean(initialAutoPlayReplay && selectedTrain === initialTrain)}
           onClose={closeDetail} onSelectStation={selectStation}
           onReplay={setReplayPosition} onRaisedAlert={data.refresh}
         />

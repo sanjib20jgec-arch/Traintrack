@@ -15,7 +15,12 @@ limiter = TokenBucketLimiter()
 class RailMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.url.path.startswith("/api/"):
-            client = request.client.host if request.client else "unknown"
+            xff = request.headers.get("x-forwarded-for", "")
+            client = (
+                xff.split(",")[0].strip()
+                or request.headers.get("x-real-ip", "").strip()
+                or (request.client.host if request.client else "unknown")
+            )
             if not limiter.allow(client):
                 return JSONResponse(
                     {"detail": "Rate limit exceeded. Slow down and retry shortly."},

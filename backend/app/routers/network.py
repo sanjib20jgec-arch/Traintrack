@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
@@ -14,6 +15,10 @@ from ..tracks import convex_hull
 from .helpers import freshness_counts, get_hub, train_item
 
 router = APIRouter(tags=["network"])
+
+_zones_cache: tuple[tuple[int, int, int], dict] | None = None
+_weather_cache: dict[tuple[float, float], tuple[float, dict]] = {}
+_WEATHER_TTL_SEC = 300.0
 
 
 @router.get("/overview")
@@ -55,7 +60,15 @@ def overview(hub: TelemetryHub = Depends(get_hub)):
 
 @router.get("/zones")
 def zones(hub: TelemetryHub = Depends(get_hub)):
+    global _zones_cache
     with db_session() as conn:
+        counts = (
+            conn.execute("SELECT COUNT(*) FROM railway_zones").fetchone()[0],
+            conn.execute("SELECT COUNT(*) FROM stations").fetchone()[0],
+            conn.execute("SELECT COUNT(*) FROM trains").fetchone()[0],
+        )
+        if _zones_cache is not None and _zones_cache[0] == counts:
+            return _zones_cache[1]
         zone_rows = conn.execute(
             "SELECT * FROM railway_zones ORDER BY name").fetchall()
         out = []
@@ -86,7 +99,9 @@ def zones(hub: TelemetryHub = Depends(get_hub)):
                 "divisions": [{"id": d["id"], "name": d["name"], "code": d["code"],
                                "station_count": d["stations"]} for d in divs],
             })
-    return {"zones": out, "total": len(out)}
+    result = {"zones": out, "total": len(out)}
+    _zones_cache = (counts, result)
+    return result
 
 
 @router.get("/routes")
@@ -112,9 +127,11 @@ def analytics(hub: TelemetryHub = Depends(get_hub)):
     with db_session() as conn:
         train_rows = conn.execute("SELECT * FROM trains").fetchall()
         traffic_rows = conn.execute(
-            "SELECT s.code, s.name,"
-            " (SELECT COUNT(*) FROM train_stops ts WHERE ts.station_code = s.code) AS trains"
-            " FROM stations s ORDER BY trains DESC, s.name LIMIT 10"
+            "SELECT s.code, s.name, COUNT(ts.id) AS trains"
+            " FROM stations s"
+            " LEFT JOIN train_stops ts ON ts.station_code = s.code"
+            " GROUP BY s.code, s.name"
+            " ORDER BY trains DESC, s.name LIMIT 10"
         ).fetchall()
     items = [train_item(r, hub) for r in train_rows]
     delays = [i["delay_minutes"] for i in items]
@@ -182,6 +199,11 @@ def weather(
         return {**base, "status": "unconfigured",
                 "detail": "Weather layer disabled. Set BR3D_WEATHER_ENABLED=true "
                           "(and optionally BR3D_WEATHER_BASE_URL) on the backend."}
+    key = (round(lat, 2), round(lng, 2))
+    now_mono = time.monotonic()
+    cached = _weather_cache.get(key)
+    if cached is not None and (now_mono - cached[0]) < _WEATHER_TTL_SEC:
+        return {**cached[1], "station": station or None, "station_name": station_name}
     try:
         import httpx
 
@@ -194,8 +216,8 @@ def weather(
         resp.raise_for_status()
         cur = resp.json().get("current") or {}
     except Exception as exc:
-        raise HTTPException(502, f"Weather provider unavailable: {exc}") from exc
-    return {
+        raise HTTPException(502, "Weather provider unavailable") from exc
+    payload = {
         **base, "status": "ok",
         "observed_at": cur.get("time"),
         "temperature_c": cur.get("temperature_2m"),
@@ -204,6 +226,10 @@ def weather(
         "wind_direction_deg": cur.get("wind_direction_10m"),
         "fetched_at": datetime.now(timezone.utc).isoformat(),
     }
+    if len(_weather_cache) > 512:
+        _weather_cache.clear()
+    _weather_cache[key] = (now_mono, payload)
+    return payload
 
 
 @router.get("/network/feed-stats")

@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import sqlite3
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..database import db_session
@@ -13,11 +14,11 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 
 class AlertCreate(BaseModel):
-    reference_type: str = Field(description="'train' or 'station'")
-    reference_id: str
-    alert_type: str = "delay"
-    severity: str = "medium"
-    title: str
+    reference_type: Literal["train", "station"] = Field(description="'train' or 'station'")
+    reference_id: str = Field(min_length=1, max_length=32)
+    alert_type: str = Field(default="delay", min_length=1, max_length=40)
+    severity: Literal["low", "medium", "high", "critical"] = "medium"
+    title: str = Field(min_length=1, max_length=200)
     description: str | None = None
 
 
@@ -31,17 +32,24 @@ def _row(r: sqlite3.Row) -> dict:
     }
 
 
-@router.get("/")
-def list_alerts(status: str = "", severity: str = "", reference_id: str = ""):
+@router.get("")
+@router.get("/", include_in_schema=False)
+def list_alerts(
+    status: str = "",
+    severity: str = "",
+    reference_id: str = "",
+    limit: int = Query(200, ge=1, le=1000),
+):
     q = "SELECT * FROM alerts WHERE 1=1"
-    params: list[str] = []
+    params: list[str | int] = []
     if status:
         q += " AND status = ?"; params.append(status)
     if severity:
         q += " AND severity = ?"; params.append(severity)
     if reference_id:
         q += " AND reference_id = ?"; params.append(reference_id)
-    q += " ORDER BY created_at DESC, id DESC"
+    q += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(limit)
     with db_session() as conn:
         rows = conn.execute(q, params).fetchall()
         active = conn.execute(
@@ -50,7 +58,8 @@ def list_alerts(status: str = "", severity: str = "", reference_id: str = ""):
     return {"alerts": alerts, "total": len(alerts), "active": active}
 
 
-@router.post("/", dependencies=[Depends(require_write_key)])
+@router.post("", dependencies=[Depends(require_write_key)])
+@router.post("/", dependencies=[Depends(require_write_key)], include_in_schema=False)
 def create_alert(body: AlertCreate):
     with db_session() as conn:
         existing = conn.execute(

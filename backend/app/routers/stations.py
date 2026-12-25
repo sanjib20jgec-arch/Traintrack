@@ -1,41 +1,54 @@
 """Station list/detail with arrivals/departures and ETAs."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..database import db_session
 from ..simulation import TelemetryHub
-from .helpers import get_hub
+from .helpers import get_hub, shift_hhmm
 
 router = APIRouter(prefix="/stations", tags=["stations"])
 
 
-def _shift(hhmm: str | None, delay: int) -> str | None:
-    if not hhmm:
-        return None
-    try:
-        base = datetime(2026, 1, 1, int(hhmm[:2]), int(hhmm[3:5]))
-    except (ValueError, IndexError):
-        return hhmm
-    return (base + timedelta(minutes=int(delay))).strftime("%H:%M")
-
-
-@router.get("/")
+@router.get("")
+@router.get("/", include_in_schema=False)
 def list_stations(search: str = "", zone: str = "", division: str = "",
                   page: int = Query(1, ge=1),
                   page_size: int = Query(50, ge=1, le=10000, alias="pageSize")):
+    where: list[str] = []
+    params: list[str | int] = []
+    if search:
+        pat = f"%{search.lower()}%"
+        where.append("(LOWER(s.code) LIKE ? OR LOWER(s.name) LIKE ?)")
+        params.extend([pat, pat])
+    if zone:
+        where.append("z.code = ?")
+        params.append(zone)
+    if division:
+        where.append("d.name = ?")
+        params.append(division)
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    offset = (page - 1) * page_size
     with db_session() as conn:
+        total = conn.execute(
+            "SELECT COUNT(*) FROM stations s"
+            " LEFT JOIN railway_zones z ON z.id = s.zone_id"
+            " LEFT JOIN railway_divisions d ON d.id = s.division_id"
+            + where_sql,
+            params,
+        ).fetchone()[0]
         rows = conn.execute(
             "SELECT s.*, z.code AS zone_code, z.name AS zone_name,"
             " d.name AS division_name,"
-            " (SELECT COUNT(*) FROM train_stops ts WHERE ts.station_code = s.code)"
-            "   AS trains_served"
+            " COALESCE(tc.cnt, 0) AS trains_served"
             " FROM stations s"
             " LEFT JOIN railway_zones z ON z.id = s.zone_id"
             " LEFT JOIN railway_divisions d ON d.id = s.division_id"
-            " ORDER BY s.name"
+            " LEFT JOIN (SELECT station_code, COUNT(*) AS cnt FROM train_stops GROUP BY station_code) tc"
+            "   ON tc.station_code = s.code"
+            + where_sql
+            + " ORDER BY s.name LIMIT ? OFFSET ?",
+            [*params, page_size, offset],
         ).fetchall()
     items = [{
         "code": r["code"], "name": r["name"], "latitude": r["latitude"],
@@ -44,17 +57,7 @@ def list_stations(search: str = "", zone: str = "", division: str = "",
         "platform_count": r["platform_count"], "type": r["type"],
         "trains_served": r["trains_served"],
     } for r in rows]
-    if search:
-        s = search.lower()
-        items = [i for i in items if s in i["code"].lower() or s in i["name"].lower()]
-    if zone:
-        items = [i for i in items if i["zone"] == zone]
-    if division:
-        items = [i for i in items if i["division"] == division]
-    total = len(items)
-    start = (page - 1) * page_size
-    return {"stations": items[start:start + page_size], "total": total,
-            "page": page, "pageSize": page_size}
+    return {"stations": items, "total": total, "page": page, "pageSize": page_size}
 
 
 @router.get("/{code}")
@@ -92,8 +95,8 @@ def station_detail(code: str, hub: TelemetryHub = Depends(get_hub)):
             "destination": s["destination_station_code"],
             "scheduled_arrival": s["scheduled_arrival"],
             "scheduled_departure": s["scheduled_departure"],
-            "estimated_arrival": _shift(s["scheduled_arrival"], delay),
-            "estimated_departure": _shift(s["scheduled_departure"], delay),
+            "estimated_arrival": shift_hhmm(s["scheduled_arrival"], delay),
+            "estimated_departure": shift_hhmm(s["scheduled_departure"], delay),
             "delay_minutes": delay, "eta_minutes": eta,
             "status": "completed" if reached else ("next" if eta is not None and eta < 60 else "upcoming"),
             "current_location": {"lat": lt.lat, "lng": lt.lng} if lt else None,

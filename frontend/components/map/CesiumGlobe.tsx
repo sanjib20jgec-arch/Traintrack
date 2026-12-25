@@ -356,8 +356,7 @@ export default function CesiumGlobe(p: Props) {
     const signature =
       p.routes.map((r) => `${r.train_number}:${r.source}:${r.points.length}:${r.points[0]?.join(",") ?? ""}`).join("|") +
       "#" + p.stations.length + ":" + (p.stations[0]?.code ?? "") + ":" + (p.stations[p.stations.length - 1]?.code ?? "") +
-      "#" + p.zones.map((z) => z.code).join(",") +
-      "#" + (p.selectedTrain ?? "");
+      "#" + p.zones.map((z) => z.code).join(",");
     if (signature === builtSignature.current) return;
     builtSignature.current = signature;
     viewer.entities.removeAll();
@@ -382,12 +381,14 @@ export default function CesiumGlobe(p: Props) {
         : r.source === "mixed" ? Cesium.Color.YELLOW
         : Cesium.Color.fromCssColorString("#38bdf8");
       const cart = r.points.map(([lng, lat]) => Cesium.Cartesian3.fromDegrees(lng, lat, 12000));
+      const isSelected = r.train_number === propsRef.current.selectedTrain;
       const ent = viewer.entities.add({
         name: `train:${r.train_number}`,
-        polyline: { positions: cart, width: r.train_number === propsRef.current.selectedTrain ? 4 : 2,
-          material: color.withAlpha(r.train_number === propsRef.current.selectedTrain ? 0.95 : 0.45),
+        polyline: { positions: cart, width: isSelected ? 4 : 2,
+          material: color.withAlpha(isSelected ? 0.95 : 0.45),
           clampToGround: false },
       });
+      (ent as any)._baseColor = color;
       routeEntities.current.set(r.train_number, ent);
     }
     p.zones.forEach((z, zi) => {
@@ -428,7 +429,28 @@ export default function CesiumGlobe(p: Props) {
     applySettings();
     viewer.scene.requestRender();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.routes, p.stations, p.zones, p.selectedTrain, ready]);
+  }, [p.routes, p.stations, p.zones, ready]);
+
+  // --- selected-train route highlight in-place (no scene rebuild) ---
+  const prevSelectedTrain = useRef<string | null>(null);
+  useEffect(() => {
+    const viewer = viewerRef.current, Cesium = CesiumRef.current;
+    if (!viewer || !Cesium || !ready) return;
+    const styleRoute = (num: string | null, selected: boolean) => {
+      if (!num) return;
+      const ent = routeEntities.current.get(num);
+      const base = (ent as any)?._baseColor;
+      if (!ent?.polyline || !base) return;
+      ent.polyline.width = new Cesium.ConstantProperty(selected ? 4 : 2);
+      ent.polyline.material = new Cesium.ColorMaterialProperty(base.withAlpha(selected ? 0.95 : 0.45));
+    };
+    if (prevSelectedTrain.current !== p.selectedTrain) {
+      styleRoute(prevSelectedTrain.current, false);
+      styleRoute(p.selectedTrain, true);
+      prevSelectedTrain.current = p.selectedTrain;
+      viewer.scene.requestRender();
+    }
+  }, [p.selectedTrain, ready]);
 
   // --- selected-station highlight (recreated after globe rebuilds) ---
   useEffect(() => {

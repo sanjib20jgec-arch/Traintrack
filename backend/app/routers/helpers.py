@@ -2,11 +2,30 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta
 
 from fastapi import HTTPException, Request
 
 from ..config import settings
 from ..simulation import TelemetryHub, live_dict
+
+
+def shift_hhmm(hhmm: str | None, delay_minutes: int) -> str | None:
+    """Shift an HH:MM schedule string by `delay_minutes`, appending +Nd on day rollover."""
+    if not hhmm:
+        return None
+    try:
+        base = datetime(2026, 1, 1, int(hhmm[:2]), int(hhmm[3:5]))
+    except (ValueError, IndexError):
+        return hhmm
+    shifted = base + timedelta(minutes=int(delay_minutes))
+    day_offset = (shifted.date() - base.date()).days
+    out = shifted.strftime("%H:%M")
+    if day_offset > 0:
+        return f"{out} (+{day_offset}d)"
+    if day_offset < 0:
+        return f"{out} ({day_offset}d)"
+    return out
 
 
 def get_hub(request: Request) -> TelemetryHub:
