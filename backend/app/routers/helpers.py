@@ -6,8 +6,10 @@ from datetime import datetime, timedelta
 
 from fastapi import HTTPException, Request
 
-from ..config import settings
+from ..auth import require_role
 from ..simulation import TelemetryHub, live_dict
+
+_require_operator = require_role("operator")
 
 
 def shift_hhmm(hhmm: str | None, delay_minutes: int) -> str | None:
@@ -33,10 +35,8 @@ def get_hub(request: Request) -> TelemetryHub:
 
 
 def require_write_key(request: Request) -> None:
-    """Phase 9 write protection: active only when BR3D_WRITE_API_KEY is set.
-    In the default DEMO/dev configuration (unset) writes stay open."""
-    if settings.write_api_key and request.headers.get("x-api-key") != settings.write_api_key:
-        raise HTTPException(401, "Missing or invalid X-API-Key for write operation")
+    """Phase 9/RBAC write protection: requires 'operator' role when auth keys/JWT are configured."""
+    _require_operator(request)
 
 
 def train_item(row: sqlite3.Row, hub: TelemetryHub) -> dict:

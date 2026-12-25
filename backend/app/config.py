@@ -31,9 +31,18 @@ class Settings:
     # Phase 9: if set, write endpoints (POST alerts/resolve) require X-API-Key.
     # Unset (dev/demo default) = open, matching previous behaviour.
     write_api_key: str = os.getenv("BR3D_WRITE_API_KEY", "").strip()
+    admin_api_key: str = os.getenv("BR3D_ADMIN_API_KEY", "").strip()
+    jwt_secret: str = os.getenv("BR3D_JWT_SECRET", "").strip()
     observation_retention_hours: float = float(
         os.getenv("BR3D_OBSERVATION_RETENTION_HOURS", "48")
     )
+    # Production targets (optional in DEMO mode; SQLite + in-memory remain defaults).
+    redis_url: str = os.getenv("BR3D_REDIS_URL", "").strip()
+    database_url: str = os.getenv("BR3D_DATABASE_URL", "").strip()
+    # Authorized external feed (disabled unless BR3D_NTES_FEED_URL is configured).
+    ntes_feed_url: str = os.getenv("BR3D_NTES_FEED_URL", "").strip()
+    ntes_api_key: str = os.getenv("BR3D_NTES_API_KEY", "").strip()
+    ntes_poll_seconds: float = float(os.getenv("BR3D_NTES_POLL_SECONDS", "120"))
 
 
 settings = Settings()

@@ -428,3 +428,49 @@ def test_create_alert_rejects_invalid_severity_or_reference_type(client):
     assert r2.status_code == 422
 
 
+def test_cache_service_in_memory_ttl():
+    from app.cache import CacheService
+
+    c = CacheService("")
+    assert c.backend == "in-memory"
+    c.set_json("k1", {"ok": True}, ttl_seconds=60.0)
+    assert c.get_json("k1") == {"ok": True}
+    c.set_json("k2", {"expired": True}, ttl_seconds=-1.0)
+    assert c.get_json("k2") is None
+
+
+def test_rbac_jwt_and_api_keys(client, monkeypatch):
+    from app.auth import issue_jwt
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "jwt_secret", "test-secret-key")
+    monkeypatch.setattr(settings, "write_api_key", "op-key")
+    monkeypatch.setattr(settings, "admin_api_key", "adm-key")
+
+    # Anonymous viewer cannot write or ingest
+    assert client.get("/api/v1/auth/me").json()["role"] == "viewer"
+    assert client.post("/api/v1/alerts", json={
+        "reference_type": "train", "reference_id": "12951",
+        "severity": "medium", "title": "Unauth",
+    }).status_code == 401
+
+    # Operator JWT can create alert, but cannot call admin-only /network/ingest
+    op_tok = issue_jwt("op1", "operator", "test-secret-key")
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {op_tok}"}).json()["role"] == "operator"
+    assert client.post(
+        "/api/v1/network/ingest",
+        json={"trains": []},
+        headers={"Authorization": f"Bearer {op_tok}"},
+    ).status_code == 403
+
+    # Admin key can call /network/ingest
+    r = client.post(
+        "/api/v1/network/ingest",
+        json={"trains": [{"train_number": "12951", "lat": 21.1, "lng": 73.2, "delay_minutes": 9}]},
+        headers={"X-API-Key": "adm-key"},
+    )
+    assert r.status_code == 200
+    assert r.json()["applied"] == 1
+
+
+

@@ -31,6 +31,12 @@ class TokenBucketLimiter:
                 del self._buckets[k]
 
     def allow(self, key: str) -> bool:
+        from .cache import cache
+
+        dist_count = cache.incr_window(f"rl:{key}", window_seconds=60)
+        if dist_count is not None:
+            return dist_count <= self.capacity
+
         now = time.monotonic()
         if key not in self._buckets:
             self._evict_if_needed(now)

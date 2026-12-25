@@ -284,3 +284,22 @@ def feed_stats(hub: TelemetryHub = Depends(get_hub)):
         "simulated_trains": len(hub.snapshot()),
         "imported_at": meta.get("imported_at"),
     }
+
+
+from ..auth import require_role as _require_role
+
+
+@router.post("/network/ingest", dependencies=[Depends(_require_role("admin"))])
+def ingest_feed_batch(
+    payload: dict,
+    request_hub: TelemetryHub = Depends(get_hub),
+):
+    """Ingest a batch of authorized feed observations (requires admin role when auth is enforced)."""
+    from ..ingestion import apply_feed_observations
+
+    records = payload.get("trains") if isinstance(payload, dict) else None
+    if not isinstance(records, list):
+        raise HTTPException(422, "Payload must contain a 'trains' list")
+    with db_session() as conn:
+        applied = apply_feed_observations(conn, request_hub, records)
+    return {"applied": applied, "total_received": len(records)}

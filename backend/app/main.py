@@ -8,12 +8,20 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+from .auth import auth_is_enforced, resolve_principal
+from .cache import cache
 from .config import settings
 from .database import connect, init_db, seed_if_empty
-from .ingestion import evaluate_auto_alerts, provider_health, prune_observations, record_observations
+from .ingestion import (
+    evaluate_auto_alerts,
+    poll_authorized_feed,
+    provider_health,
+    prune_observations,
+    record_observations,
+)
 from .middleware import RailMiddleware
 from .routers import alerts, network, stations, trains
 from .routers.helpers import freshness_counts
@@ -25,6 +33,7 @@ hub = TelemetryHub()
 
 
 async def simulator_loop() -> None:
+    feed_every_ticks = max(1, int(round(settings.ntes_poll_seconds / max(0.5, settings.tick_seconds))))
     while True:
         await asyncio.sleep(settings.tick_seconds)
         try:
@@ -38,9 +47,13 @@ async def simulator_loop() -> None:
                 with contextlib.closing(connect()) as conn:
                     record_observations(conn, snapshot)
                     evaluate_auto_alerts(conn, snapshot)
+                    if settings.ntes_feed_url and hub.tick_count % feed_every_ticks == 0:
+                        poll_authorized_feed(conn, hub)
                     if hub.tick_count % 150 == 0:
                         prune_observations(conn, settings.observation_retention_hours)
-            await hub.broadcast(hub.encode_all())
+            payload = hub.encode_all()
+            cache.publish_bytes("telemetry:frames", payload)
+            await hub.broadcast(payload)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # keep the loop alive; surface it via /health
@@ -105,7 +118,15 @@ def _health() -> dict:
         },
         "data_freshness": freshness_counts(hub),
         "providers": provider_health(hub.tick_count, hub.last_tick_at, status),
+        "cache": {"backend": cache.backend},
+        "storage": {"backend": "postgresql+postgis" if settings.database_url else "sqlite"},
+        "auth": {"enforced": auth_is_enforced()},
     }
+
+
+@app.get("/api/v1/auth/me")
+def auth_me(request: Request):
+    return {**resolve_principal(request), "enforced": auth_is_enforced()}
 
 
 @app.get("/api/v1/health")

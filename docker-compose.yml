@@ -29,7 +29,6 @@ services:
     container_name: bharat-rail-3d-frontend
     restart: unless-stopped
     environment:
-      - NEXT_PUBLIC_WS_URL=ws://localhost:8000/api/v1/stream
       - NEXT_BACKEND_URL=http://backend:8000
       - NODE_ENV=production
     ports:
@@ -38,9 +37,9 @@ services:
       backend:
         condition: service_healthy
 
-  # Production target (optional): PostgreSQL 16 + PostGIS
+  # Production target (optional): PostgreSQL 16 + PostGIS 3.4
   db:
-    image: postgis/postgis:15-3.4
+    image: postgis/postgis:16-3.4
     profiles: ["prod"]
     container_name: bharat-rail-3d-db
     restart: unless-stopped

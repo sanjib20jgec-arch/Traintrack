@@ -334,6 +334,16 @@ export default function CesiumGlobe(p: Props) {
     });
 
   const makeTrainModel = (Cesium: any, viewer: any, num: string, pos: LatLng, category = "") => {
+    const gltfUri = process.env.NEXT_PUBLIC_TRAIN_MODEL_URI;
+    if (gltfUri) {
+      const ent = viewer.entities.add({
+        name: `train:${num}`,
+        position: Cesium.Cartesian3.fromDegrees(pos.lng, pos.lat, 300),
+        model: { uri: gltfUri, minimumPixelSize: 48, maximumScale: 20000 },
+      });
+      trainModels.current.set(num, [ent]);
+      return;
+    }
     const spec = MODEL_SPECS[category] ?? MODEL_SPECS.express;
     const hexes = [spec.loco, ...Array(spec.coaches).fill(spec.coach)];
     const parts = hexes.map((hex, i) => viewer.entities.add({
