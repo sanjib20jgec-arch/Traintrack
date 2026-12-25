@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
@@ -18,22 +19,31 @@ from .routers import alerts, network, stations, trains
 from .routers.helpers import freshness_counts
 from .simulation import TelemetryHub
 
+log = logging.getLogger("br3d.simulator")
+
 hub = TelemetryHub()
 
 
 async def simulator_loop() -> None:
     while True:
         await asyncio.sleep(settings.tick_seconds)
-        hub.tick(settings.tick_seconds)
-        # Record simulated observations for historical replay and apply
-        # auto-alert rules (delay thresholds) every 3rd tick (6s): with
-        # 100+ trains, recording every 2s tick would grow the archive
-        # unnecessarily fast; 6s sampling is plenty for replay.
-        if hub.tick_count % 3 == 0:
-            with contextlib.closing(connect()) as conn:
-                record_observations(conn, hub.snapshot())
-                evaluate_auto_alerts(conn, hub.snapshot())
-        await hub.broadcast(hub.encode_all())
+        try:
+            hub.tick(settings.tick_seconds)
+            # Record simulated observations for historical replay and apply
+            # auto-alert rules (delay thresholds) every 3rd tick (6s): with
+            # 100+ trains, recording every 2s tick would grow the archive
+            # unnecessarily fast; 6s sampling is plenty for replay.
+            if hub.tick_count % 3 == 0:
+                snapshot = hub.snapshot()
+                with contextlib.closing(connect()) as conn:
+                    record_observations(conn, snapshot)
+                    evaluate_auto_alerts(conn, snapshot)
+            await hub.broadcast(hub.encode_all())
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # keep the loop alive; surface it via /health
+            hub.record_error(exc)
+            log.exception("simulator tick %s failed; retrying", hub.tick_count + 1)
 
 
 @asynccontextmanager
@@ -45,6 +55,7 @@ async def lifespan(app: FastAPI):
         hub.load(conn)
     finally:
         conn.close()
+    hub.tick(0.0)  # stamp a first (zero-duration) tick so health is never "starting"
     app.state.hub = hub
     task = asyncio.create_task(simulator_loop())
     try:
@@ -75,25 +86,36 @@ app.include_router(network.router, prefix=api)
 def _health() -> dict:
     with contextlib.closing(connect()) as conn:
         train_count = conn.execute("SELECT COUNT(*) FROM trains").fetchone()[0]
+    status = hub.simulator_status(settings.tick_seconds)
     return {
-        "status": "healthy",
+        "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "mode": "DEMO (simulated telemetry — not a live NTES feed)",
         "trains": train_count,
         "simulator": {
+            "status": status,
             "ticks": hub.tick_count,
             "last_tick_at": hub.last_tick_at.isoformat() if hub.last_tick_at else None,
             "tick_seconds": settings.tick_seconds,
+            "error_count": hub.error_count,
+            "last_error": hub.last_error,
+            "last_error_at": hub.last_error_at.isoformat() if hub.last_error_at else None,
         },
         "data_freshness": freshness_counts(hub),
-        "providers": provider_health(hub.tick_count, hub.last_tick_at),
+        "providers": provider_health(hub.tick_count, hub.last_tick_at, status),
     }
 
 
 @app.get("/api/v1/health")
 @app.get("/health")
-def health():
-    return _health()
+def health(response: Response):
+    """Liveness probe: `status` comes from the simulator's last tick age, and
+    an `unhealthy` result returns 503 so container health checks / restarts
+    react to a stalled telemetry loop instead of reporting green forever."""
+    body = _health()
+    if body["status"] == "unhealthy":
+        response.status_code = 503
+    return body
 
 
 @app.get("/")

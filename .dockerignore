@@ -1,0 +1,20 @@
+# Keep image build contexts small and free of local state.
+# Without this the backend build shipped ~758 MB (frontend/node_modules).
+.git
+.gitignore
+.github
+**/node_modules
+**/.next
+**/public/cesium
+**/__pycache__
+**/*.py[cod]
+**/.venv
+**/.pytest_cache
+**/*.tsbuildinfo
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/.env
+**/.env.*
+backend/data/osm
+backend/data/railgrid

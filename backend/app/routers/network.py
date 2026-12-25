@@ -25,7 +25,6 @@ def overview(hub: TelemetryHub = Depends(get_hub)):
         train_rows = conn.execute("SELECT * FROM trains").fetchall()
     items = [train_item(r, hub) for r in train_rows]
     delays = [i["delay_minutes"] for i in items]
-    delayed = [i for i in items if i["delay_minutes"] > 15]
     on_time = [i for i in items if i["delay_minutes"] <= 15]
     zone_breakdown = []
     by_zone: dict[str, list[dict]] = defaultdict(list)

@@ -74,7 +74,8 @@ python -m pytest -q
 Tests use a temporary SQLite database via `BR3D_DB_PATH` and never touch `backend/br3d_dev.db`
 or require the dev servers to be running.
 
-Type-check the frontend:
+Frontend unit tests (vitest) cover the binary frame codec, REST/WS position merging and the
+`allSettled` dashboard refresh; type-check with:
 
 ```powershell
 cd frontend
@@ -102,7 +103,7 @@ straight line and are labelled `mixed` / `schematic` in `/api/v1/routes` and `/a
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/v1/health` (`/health`) | Service health, train count, data-freshness counts, provider status |
+| `GET /api/v1/health` (`/health`) | Service health derived from the simulator's last tick age (`healthy` / `degraded` / `unhealthy`; 503 when unhealthy), train count, data-freshness counts, provider status, tick error counters |
 | `GET /api/v1/overview` | National command-centre statistics |
 | `GET /api/v1/trains/` | List with search, category/zone/status/freshness filters, sorting |
 | `GET /api/v1/trains/{number}` | Detail: stops, route polyline, trajectory, telemetry |
@@ -153,7 +154,7 @@ external/licensed input are explicitly still pending rather than faked.
 | 5 Dashboards | Done: train panel with speedometer + journey stops, station panel with explicit arrivals/departures split and ETAs, search + zone/status filters |
 | 6 National intelligence | Done: analytics API + charts UI (delay/zone/category distributions, station traffic, punctuality) |
 | 7 Advanced features | Done: 30-minute replay (recorded simulated archive, reconstructed fallback), alerts with dedup/resolve, mobile layout, zoom-gated 3D station blocks (Phase 9); weather layer framework added in Phase 9 (Open-Meteo, disabled by default — enable with `BR3D_WEATHER_ENABLED=true`) |
-| 8 Testing & deployment | Done: backend pytest suite (temp DB; 24 tests incl. geographic-accuracy, dataset-scale and RailGrid-import tests) + frontend vitest suite; Dockerfiles fixed (see below) but images not built/verified in the dev sandbox (no Docker there) |
+| 8 Testing & deployment | Done: backend pytest suite (temp DB; 31 tests incl. geographic-accuracy, dataset-scale, delay-model and RailGrid-import tests) + frontend vitest suite; Dockerfiles fixed (see below) but images not built/verified in the dev sandbox (no Docker there) |
 | 9 Map/model upgrades + hardening | Done: map-settings panel (persisted in browser) with layer toggles + Esri/OSM basemap switch, indicative zone-extent hulls, procedural train models, 3D station blocks, weather endpoint/panel (never fabricates data), optional write-API key (`BR3D_WRITE_API_KEY` → `X-API-Key` on alert writes), GitHub Actions CI (`.github/workflows/ci.yml`) |
 | 10 Code-only completion | Done: division filter (API `GET /stations/?division=` + sidebar stations-tab select, 300ms debounced search), continuous camera follow-lock for the selected train, category-specific procedural train models (rajdhani/shatabdi/duronto/express/freight specs via `/routes` category), auto-alert rules (simulator delay ≥30m creates deduped `[AUTO]` alert, auto-resolves below 5m), freshness chart in analytics, deep-link routes (`/train/[number]`, `/station/[code]`, `/zones`, `/historical?train=`), geographic-accuracy + geometry-performance backend tests and vitest frontend tests (frame codec, position merging) |
 
@@ -161,7 +162,11 @@ external/licensed input are explicitly still pending rather than faked.
 
 - `Dockerfile` (backend): single-stage `python:3.12-slim`, installs `backend/requirements.txt`,
   runs uvicorn with **one worker** (the telemetry hub is in-process), healthcheck via stdlib
-  `urllib` (no `curl` needed). DB persists in the `backend_data` volume.
+  `urllib` (no `curl` needed). DB persists in the `backend_data` volume. The healthcheck hits
+  `/api/v1/health`, which returns 503 once the simulator's ticks go stale, so a stalled telemetry
+  loop restarts the container instead of reporting green.
+- `.dockerignore` (root + `frontend/`) keeps build contexts ~1 MB instead of shipping local
+  `node_modules`/`.next`/`public/cesium` (previously ~758 MB per frontend build).
 - `frontend/Dockerfile.frontend`: `npm ci` + `npm run build` (prebuild copies Cesium into
   `public/cesium`), served with `next start`; `NEXT_BACKEND_URL=http://backend:8000` makes the
   Next rewrites proxy `/api/v1/*` to the backend container.

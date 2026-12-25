@@ -38,6 +38,7 @@ input, select { font: inherit; }
 .spacer { flex: 1; }
 .stat-chip { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; font-size: 12px; }
 .stat-chip b { color: var(--accent); }
+.stat-chip.warn { border-color: #fb923c; color: #fb923c; }
 
 .main-row { display: flex; flex: 1; min-height: 0; }
 .sidebar {
