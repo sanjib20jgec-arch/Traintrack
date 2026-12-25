@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type {
-  Analytics, Overview, RailAlert, RouteGeometry, StationListItem, TrainListItem, ZoneInfo,
+  Analytics, FeedStats, Overview, RailAlert, RouteGeometry, StationListItem, TrainListItem, ZoneInfo,
 } from "../lib/types";
 
 export interface RailData {
@@ -13,12 +13,15 @@ export interface RailData {
   routes: RouteGeometry[];
   zones: ZoneInfo[];
   analytics: Analytics | null;
+  feedStats: FeedStats | null;
   connected: boolean;
   lastUpdated: Date | null;
   refresh: () => void;
 }
 
-/** REST polling (5s) for dashboard data; live positions come from useTelemetry. */
+/** REST polling (5s) for dashboard data; live positions come from useTelemetry.
+ * The station list is large (~9.7k reference rows) and effectively static,
+ * so it is fetched once on mount (and on manual refresh), not every poll. */
 export function useRailData(): RailData {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [trains, setTrains] = useState<TrainListItem[]>([]);
@@ -27,24 +30,29 @@ export function useRailData(): RailData {
   const [routes, setRoutes] = useState<RouteGeometry[]>([]);
   const [zones, setZones] = useState<ZoneInfo[]>([]);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
+  const [feedStats, setFeedStats] = useState<FeedStats | null>(null);
   const [connected, setConnected] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const alive = useRef(true);
+  const stationsLoaded = useRef(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (includeStations = false) => {
     try {
-      const [ov, tr, st, al, ro, an, zn] = await Promise.all([
-        api.overview(), api.trains(), api.stations(),
-        api.alerts(), api.routes(), api.analytics(), api.zones(),
+      const wantStations = includeStations || !stationsLoaded.current;
+      const [ov, tr, al, ro, an, zn, st, fs] = await Promise.all([
+        api.overview(), api.trains(), api.alerts(), api.routes(), api.analytics(), api.zones(),
+        wantStations ? api.stations() : Promise.resolve(null),
+        api.feedStats().catch(() => null),
       ]);
       if (!alive.current) return;
       setOverview(ov);
       setTrains(tr.trains);
-      setStations(st.stations);
       setAlerts(al.alerts);
       setRoutes(ro.routes);
       setAnalytics(an);
       setZones(zn.zones);
+      if (st) { setStations(st.stations); stationsLoaded.current = true; }
+      if (fs) setFeedStats(fs);
       setConnected(true);
       setLastUpdated(new Date());
     } catch {
@@ -54,10 +62,12 @@ export function useRailData(): RailData {
 
   useEffect(() => {
     alive.current = true;
-    load();
-    const t = setInterval(load, 5000);
+    void load(true);
+    const t = setInterval(() => { void load(false); }, 5000);
     return () => { alive.current = false; clearInterval(t); };
   }, [load]);
 
-  return { overview, trains, stations, alerts, routes, zones, analytics, connected, lastUpdated, refresh: load };
+  const refresh = useCallback(() => { void load(true); }, [load]);
+
+  return { overview, trains, stations, alerts, routes, zones, analytics, feedStats, connected, lastUpdated, refresh };
 }

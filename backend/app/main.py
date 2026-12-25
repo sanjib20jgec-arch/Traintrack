@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .database import connect, init_db, seed_if_empty
-from .ingestion import provider_health, record_observations
+from .ingestion import evaluate_auto_alerts, provider_health, record_observations
 from .middleware import RailMiddleware
 from .routers import alerts, network, stations, trains
 from .routers.helpers import freshness_counts
@@ -25,9 +25,14 @@ async def simulator_loop() -> None:
     while True:
         await asyncio.sleep(settings.tick_seconds)
         hub.tick(settings.tick_seconds)
-        # Record simulated observations for historical replay.
-        with contextlib.closing(connect()) as conn:
-            record_observations(conn, hub.snapshot())
+        # Record simulated observations for historical replay and apply
+        # auto-alert rules (delay thresholds) every 3rd tick (6s): with
+        # 100+ trains, recording every 2s tick would grow the archive
+        # unnecessarily fast; 6s sampling is plenty for replay.
+        if hub.tick_count % 3 == 0:
+            with contextlib.closing(connect()) as conn:
+                record_observations(conn, hub.snapshot())
+                evaluate_auto_alerts(conn, hub.snapshot())
         await hub.broadcast(hub.encode_all())
 
 

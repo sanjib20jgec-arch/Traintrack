@@ -1,23 +1,10 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { telemetryWsUrl } from "../lib/api";
+import { decodeFrames } from "../lib/telemetry";
 import type { LiveFrame } from "../lib/types";
 
-/** Decodes the 16-byte big-endian binary frames:
- * [train:int32][lng*1e5:int32][lat*1e5:int32][heading*100:uint16][delay:uint16] */
-export function decodeFrames(buf: ArrayBuffer): LiveFrame[] {
-  const view = new DataView(buf);
-  const frames: LiveFrame[] = [];
-  for (let off = 0; off + 16 <= buf.byteLength; off += 16) {
-    const train = view.getInt32(off, false);
-    const lng = view.getInt32(off + 4, false) / 100000;
-    const lat = view.getInt32(off + 8, false) / 100000;
-    const heading = view.getUint16(off + 12, false) / 100;
-    const delay = view.getUint16(off + 14, false);
-    frames.push({ train_number: String(train), lat, lng, heading, delay_minutes: delay });
-  }
-  return frames;
-}
+export { decodeFrames } from "../lib/telemetry";
 
 export function useTelemetry() {
   const [live, setLive] = useState<Map<string, LiveFrame>>(new Map());

@@ -94,13 +94,14 @@ def zones(hub: TelemetryHub = Depends(get_hub)):
 def routes():
     with db_session() as conn:
         rows = conn.execute(
-            "SELECT t.train_number, t.train_name, g.geometry_json, g.source"
+            "SELECT t.train_number, t.train_name, t.category, g.geometry_json, g.source"
             " FROM trains t JOIN route_geometry g ON g.train_number = t.train_number"
             " ORDER BY t.train_number"
         ).fetchall()
     return {
         "routes": [
             {"train_number": r["train_number"], "train_name": r["train_name"],
+             "category": r["category"],
              "source": r["source"], "points": json.loads(r["geometry_json"])}
             for r in rows
         ]
@@ -203,4 +204,58 @@ def weather(
         "wind_kmh": cur.get("wind_speed_10m"),
         "wind_direction_deg": cur.get("wind_direction_10m"),
         "fetched_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.get("/network/feed-stats")
+def feed_stats(hub: TelemetryHub = Depends(get_hub)):
+    """Verified real-network counts from the imported RailGrid feed dataset
+    (snapshot 2026.12.15) vs. the seeded DEMO simulator fleet. When the
+    feed has not been imported yet (feed_trains empty), returns the
+    snapshot numbers as documentation with available=false."""
+    snapshot_constants = {
+        "snapshot": "2026.12.15",
+        "source": "RailGrid India open dataset (github.com/134shubhamyadav/railgrid-india): Datameet/official-roster stations + eRail train catalogue",
+        "railgrid_station_codes": 9915,
+        "railgrid_geocoded": 9742,
+    }
+    with db_session() as conn:
+        has_feed = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_trains'"
+        ).fetchone()
+        if not has_feed:
+            return {
+                **snapshot_constants, "available": False,
+                "train_services": 17551, "active_train_numbers": 15318,
+                "scheduled_friday": 13140, "active_scheduled_friday": 11888,
+                "stations_in_db": conn.execute(
+                    "SELECT COUNT(*) FROM stations").fetchone()[0],
+                "simulated_trains": len(hub.snapshot()), "imported_at": None,
+                "detail": "Feed not imported yet — run backend/scripts/import_railgrid.py. "
+                          "Numbers shown are the verified snapshot counts.",
+            }
+        total = conn.execute("SELECT COUNT(*) FROM feed_trains").fetchone()[0]
+        active = conn.execute(
+            "SELECT COUNT(*) FROM feed_trains WHERE train_status = 'ACTIVE'").fetchone()[0]
+        fri_all = conn.execute(
+            "SELECT COUNT(*) FROM feed_trains WHERE operating_days LIKE '%Friday%'").fetchone()[0]
+        fri_active = conn.execute(
+            "SELECT COUNT(*) FROM feed_trains WHERE train_status = 'ACTIVE'"
+            " AND operating_days LIKE '%Friday%'").fetchone()[0]
+        meta = dict(conn.execute("SELECT key, value FROM feed_meta").fetchall()) \
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_meta'").fetchone() else {}
+        stations_in_db = conn.execute("SELECT COUNT(*) FROM stations").fetchone()[0]
+    return {
+        **snapshot_constants,
+        "available": total > 0,
+        "railgrid_station_codes": int(meta.get("railgrid_station_codes", snapshot_constants["railgrid_station_codes"])),
+        "railgrid_geocoded": int(meta.get("railgrid_geocoded", snapshot_constants["railgrid_geocoded"])),
+        "train_services": total,
+        "active_train_numbers": active,
+        "scheduled_friday": fri_all,
+        "active_scheduled_friday": fri_active,
+        "stations_in_db": stations_in_db,
+        "simulated_trains": len(hub.snapshot()),
+        "imported_at": meta.get("imported_at"),
     }

@@ -88,6 +88,7 @@ export interface RailAlert {
 
 export interface RouteGeometry {
   train_number: string; train_name: string;
+  category: string;
   source: string; points: [number, number][];
 }
 
@@ -120,6 +121,22 @@ export interface ZoneInfo {
   extent: [number, number][];
   extent_kind: string;
   divisions: { id: number; name: string; code: string; station_count: number }[];
+}
+
+export interface FeedStats {
+  available: boolean;
+  snapshot: string;
+  source?: string;
+  railgrid_station_codes: number;
+  railgrid_geocoded: number;
+  train_services: number;
+  active_train_numbers: number;
+  scheduled_friday: number;
+  active_scheduled_friday: number;
+  stations_in_db: number;
+  simulated_trains: number;
+  imported_at: string | null;
+  detail?: string;
 }
 
 export interface WeatherResponse {
