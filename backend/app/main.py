@@ -13,7 +13,12 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .database import connect, init_db, seed_if_empty
-from .ingestion import evaluate_auto_alerts, provider_health, record_observations
+from .ingestion import (
+    evaluate_auto_alerts,
+    provider_health,
+    prune_observations,
+    record_observations,
+)
 from .middleware import RailMiddleware
 from .routers import alerts, network, stations, trains
 from .routers.helpers import freshness_counts
@@ -38,6 +43,15 @@ async def simulator_loop() -> None:
                 with contextlib.closing(connect()) as conn:
                     record_observations(conn, snapshot)
                     evaluate_auto_alerts(conn, snapshot)
+            # Retention sweep every ~5 min of wall clock (tick-rate independent),
+            # so the archive stays bounded while replay keeps its window.
+            every = max(1, int(300 / max(settings.tick_seconds, 0.01)))
+            if hub.tick_count % every == 0:
+                with contextlib.closing(connect()) as conn:
+                    pruned = prune_observations(conn, settings.observation_retention_hours)
+                if pruned:
+                    log.info("pruned %s observations older than %s h",
+                             pruned, settings.observation_retention_hours)
             await hub.broadcast(hub.encode_all())
         except asyncio.CancelledError:
             raise
@@ -102,6 +116,7 @@ def _health() -> dict:
             "last_error_at": hub.last_error_at.isoformat() if hub.last_error_at else None,
         },
         "data_freshness": freshness_counts(hub),
+        "observation_retention_hours": settings.observation_retention_hours,
         "providers": provider_health(hub.tick_count, hub.last_tick_at, status),
     }
 

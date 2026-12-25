@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
-from ..database import db_session
+from ..database import dataset_fingerprint, db_session
 from ..simulation import TelemetryHub
 from .helpers import get_hub
 
@@ -22,39 +22,77 @@ def _shift(hhmm: str | None, delay: int) -> str | None:
     return (base + timedelta(minutes=int(delay))).strftime("%H:%M")
 
 
+def _like(term: str) -> str:
+    """Case-insensitive contains-match pattern, with LIKE metacharacters escaped
+    so a literal %/_ in the search box behaves as a character (as before)."""
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+@router.get("")
 @router.get("/")
-def list_stations(search: str = "", zone: str = "", division: str = "",
+def list_stations(request: Request, response: Response,
+                  search: str = "", zone: str = "", division: str = "",
                   page: int = Query(1, ge=1),
                   page_size: int = Query(50, ge=1, le=10000, alias="pageSize")):
+    """Station catalog, filtered/ordered/paged in SQL.
+
+    Previously every station (9.7k after a RailGrid import) was loaded, filtered
+    and sliced in Python, which cost ~550 ms per request no matter the page size.
+    """
+    where: list[str] = []
+    params: list[str] = []
+    if search:
+        where.append("(s.code LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\')")
+        params += [_like(search), _like(search)]
+    if zone:
+        where.append("z.code = ?")
+        params.append(zone)
+    if division:
+        where.append("d.name = ?")
+        params.append(division)
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    joins = (" FROM stations s"
+             " LEFT JOIN railway_zones z ON z.id = s.zone_id"
+             " LEFT JOIN railway_divisions d ON d.id = s.division_id")
+
     with db_session() as conn:
+        fingerprint = dataset_fingerprint(conn)
+        total = conn.execute("SELECT COUNT(*)" + joins + clause, params).fetchone()[0]
         rows = conn.execute(
-            "SELECT s.*, z.code AS zone_code, z.name AS zone_name,"
-            " d.name AS division_name,"
-            " (SELECT COUNT(*) FROM train_stops ts WHERE ts.station_code = s.code)"
-            "   AS trains_served"
-            " FROM stations s"
-            " LEFT JOIN railway_zones z ON z.id = s.zone_id"
-            " LEFT JOIN railway_divisions d ON d.id = s.division_id"
-            " ORDER BY s.name"
+            "SELECT s.code, s.name, s.latitude, s.longitude,"
+            " z.code AS zone_code, z.name AS zone_name, d.name AS division_name,"
+            " s.platform_count, s.type" + joins + clause +
+            " ORDER BY s.name, s.code LIMIT ? OFFSET ?",
+            [*params, page_size, (page - 1) * page_size],
         ).fetchall()
+        # trains_served is only needed for the rows on this page.
+        served: dict[str, int] = {}
+        codes = [r["code"] for r in rows]
+        if codes:
+            marks = ",".join("?" * len(codes))
+            served = {
+                r[0]: r[1] for r in conn.execute(
+                    "SELECT station_code, COUNT(*) FROM train_stops"
+                    f" WHERE station_code IN ({marks}) GROUP BY station_code", codes)
+            }
+
     items = [{
         "code": r["code"], "name": r["name"], "latitude": r["latitude"],
         "longitude": r["longitude"], "zone": r["zone_code"],
         "zone_name": r["zone_name"], "division": r["division_name"],
         "platform_count": r["platform_count"], "type": r["type"],
-        "trains_served": r["trains_served"],
+        "trains_served": served.get(r["code"], 0),
     } for r in rows]
-    if search:
-        s = search.lower()
-        items = [i for i in items if s in i["code"].lower() or s in i["name"].lower()]
-    if zone:
-        items = [i for i in items if i["zone"] == zone]
-    if division:
-        items = [i for i in items if i["division"] == division]
-    total = len(items)
-    start = (page - 1) * page_size
-    return {"stations": items[start:start + page_size], "total": total,
-            "page": page, "pageSize": page_size}
+
+    etag = f'W/"{fingerprint}-{total}-{page}-{page_size}-{search}-{zone}-{division}"'
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "public, max-age=30"
+    if request.headers.get("if-none-match") == etag:
+        response.status_code = 304
+        return Response(status_code=304, headers={"ETag": etag,
+                                                  "Cache-Control": "public, max-age=30"})
+    return {"stations": items, "total": total, "page": page, "pageSize": page_size}
 
 
 @router.get("/{code}")

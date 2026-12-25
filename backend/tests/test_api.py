@@ -358,3 +358,146 @@ def test_page_size_alias_is_rejected(client):
     r = client.get("/api/v1/trains/?page_size=100000")
     assert r.json()["pageSize"] <= 500  # unknown param ignored, cap still enforced
     assert client.get("/api/v1/trains/", params={"pageSize": 100000}).status_code == 422
+
+
+def test_station_list_filters_paginates_and_counts_in_sql(client):
+    # Filters are applied in SQL now; totals must still describe the whole match.
+    sr = client.get("/api/v1/stations/", params={"zone": "SR"}).json()
+    assert sr["total"] >= 5
+    assert all(s["zone"] == "SR" for s in sr["stations"])
+
+    div = client.get("/api/v1/stations/", params={"zone": "NR", "division": "Ambala"}).json()
+    assert div["total"] >= 1
+    assert all(s["zone"] == "NR" and s["division"] == "Ambala" for s in div["stations"])
+
+    page1 = client.get("/api/v1/stations/", params={"pageSize": 10, "page": 1}).json()
+    page2 = client.get("/api/v1/stations/", params={"pageSize": 10, "page": 2}).json()
+    assert len(page1["stations"]) == 10 and len(page2["stations"]) == 10
+    assert not ({s["code"] for s in page1["stations"]} & {s["code"] for s in page2["stations"]})
+    assert page1["total"] == page2["total"] >= 100
+    # Ordering is (name, code) across the whole catalog, so pages neither repeat
+    # nor skip rows and the concatenation stays sorted.
+    everything = client.get("/api/v1/stations/", params={"pageSize": 10000}).json()["stations"]
+    names = [s["name"] for s in everything]
+    assert names == sorted(names), "station catalog must be ordered by name"
+    assert [s["code"] for s in page1["stations"]] == [s["code"] for s in everything[:10]]
+    assert [s["code"] for s in page2["stations"]] == [s["code"] for s in everything[10:20]]
+
+    # trains_served is computed for the returned page only, and is real.
+    ndls = client.get("/api/v1/stations/", params={"search": "NDLS"}).json()["stations"][0]
+    assert ndls["code"] == "NDLS" and ndls["trains_served"] >= 10
+
+
+def test_station_search_escapes_like_wildcards(client):
+    """A literal % or _ must not act as a wildcard (old Python filter matched literally)."""
+    everything = client.get("/api/v1/stations/", params={"pageSize": 10000}).json()["total"]
+    pct = client.get("/api/v1/stations/", params={"search": "%"}).json()["total"]
+    assert pct == 0, f"'%' matched {pct} of {everything} stations — LIKE wildcard leaked"
+    underscore = client.get("/api/v1/stations/", params={"search": "_"}).json()["total"]
+    assert underscore < everything
+
+
+def test_station_list_sends_etag_and_revalidates(client):
+    r = client.get("/api/v1/stations/", params={"pageSize": 10000})
+    assert r.status_code == 200
+    etag = r.headers.get("etag")
+    assert etag and r.headers.get("cache-control", "").startswith("public")
+    again = client.get("/api/v1/stations/", params={"pageSize": 10000},
+                       headers={"If-None-Match": etag})
+    assert again.status_code == 304 and again.content == b""
+    # A different query gets a different validator, so it must not 304.
+    other = client.get("/api/v1/stations/", params={"pageSize": 5},
+                       headers={"If-None-Match": etag})
+    assert other.status_code == 200
+
+
+def test_analytics_station_traffic_matches_grouped_query(client):
+    """The grouped query replaced a per-station correlated subquery; rows must agree."""
+    from app.database import db_session
+
+    traffic = client.get("/api/v1/analytics").json()["station_traffic"]
+    assert len(traffic) == 10
+    assert traffic == sorted(traffic, key=lambda s: (-s["trains"], s["name"]))
+    with db_session() as conn:
+        expected = [
+            {"code": r["code"], "name": r["name"], "trains": r["trains"]}
+            for r in conn.execute(
+                "SELECT s.code, s.name, COUNT(ts.station_code) AS trains"
+                " FROM stations s JOIN train_stops ts ON ts.station_code = s.code"
+                " GROUP BY s.code, s.name ORDER BY trains DESC, s.name LIMIT 10")
+        ]
+    assert traffic == expected
+    # Cached view: identical on the next call.
+    assert client.get("/api/v1/analytics").json()["station_traffic"] == traffic
+
+
+def test_zones_are_cached_until_the_dataset_changes(client):
+    from app.database import dataset_fingerprint, db_session
+    from app.routers import network as network_router
+
+    first = client.get("/api/v1/zones").json()
+    assert first["total"] >= 17 and first["zones"][0]["extent"]
+    assert client.get("/api/v1/zones").json() == first  # served from cache
+    with db_session() as conn:
+        conn.execute("DELETE FROM stations WHERE code = 'ZZTEST'")
+        conn.commit()
+        before = dataset_fingerprint(conn)
+        conn.execute(
+            "INSERT INTO stations(code, name, zone_id, latitude, longitude)"
+            " VALUES ('ZZTEST', 'Zz Test Halt', (SELECT id FROM railway_zones LIMIT 1),"
+            " 22.0, 80.0)")
+        conn.commit()
+        after = dataset_fingerprint(conn)
+    assert before != after, "fingerprint must change when the station dataset changes"
+    network_router._DERIVED_CACHE.clear()
+    with db_session() as conn:
+        conn.execute("DELETE FROM stations WHERE code = 'ZZTEST'")
+        conn.commit()
+    client.get("/api/v1/zones")  # rebuild after the fingerprint change
+
+
+def test_prune_observations_keeps_recent_rows_only():
+    from datetime import datetime, timedelta, timezone
+
+    from app.database import db_session
+    from app.ingestion import prune_observations
+
+    now = datetime.now(timezone.utc)
+    with db_session() as conn:
+        conn.execute("DELETE FROM observations")
+        old_ts = (now - timedelta(hours=30)).isoformat()
+        new_ts = (now - timedelta(minutes=5)).isoformat()
+        rows = [("12951", 19.0, 72.0, 60.0, 90.0, 5, ts, "simulator")
+                for ts in (old_ts, old_ts, new_ts)]
+        conn.executemany(
+            "INSERT INTO observations(train_number, latitude, longitude, speed_kmh,"
+            " heading, delay_minutes, observed_at, source) VALUES (?,?,?,?,?,?,?,?)", rows)
+        assert conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 3
+        assert prune_observations(conn, retention_hours=0) == 0  # disabled
+        assert prune_observations(conn, retention_hours=24) == 2
+        remaining = conn.execute("SELECT observed_at FROM observations").fetchall()
+        assert len(remaining) == 1 and remaining[0][0] == new_ts
+
+
+def test_health_exposes_observation_retention(client):
+    body = client.get("/api/v1/health").json()
+    assert body["observation_retention_hours"] > 0
+
+
+def test_list_endpoints_answer_with_and_without_trailing_slash(client):
+    """Proxies normalise paths (Next strips the trailing slash before rewriting),
+    and FastAPI's slash redirect points at the internal backend URL — which a
+    browser resolves against its own machine. Both forms must serve directly."""
+    for path in ("/api/v1/stations", "/api/v1/stations/",
+                 "/api/v1/trains", "/api/v1/trains/",
+                 "/api/v1/alerts", "/api/v1/alerts/"):
+        r = client.get(path, follow_redirects=False)
+        assert r.status_code == 200, f"{path} -> {r.status_code} {r.headers.get('location')}"
+    same = client.get("/api/v1/stations", params={"pageSize": 5}).json()
+    assert same == client.get("/api/v1/stations/", params={"pageSize": 5}).json()
+    assert client.post("/api/v1/alerts", json={
+        "reference_type": "train", "reference_id": "slash-test",
+        "alert_type": "test", "title": "slash test"}).status_code == 200
+    assert client.post("/api/v1/alerts/", json={
+        "reference_type": "train", "reference_id": "slash-test-2",
+        "alert_type": "test", "title": "slash test"}).status_code == 200

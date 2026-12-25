@@ -77,6 +77,32 @@ def record_observations(conn: sqlite3.Connection, trains: list[LiveTrain]) -> No
     conn.commit()
 
 
+def prune_observations(
+    conn: sqlite3.Connection, retention_hours: float, batch: int = 5000
+) -> int:
+    """Delete observations older than `retention_hours` (batched, idempotent).
+
+    Without this the archive grows ~1.6M rows/day forever even though replay
+    only reads the last 24 h. `retention_hours <= 0` disables pruning.
+    """
+    if retention_hours <= 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=retention_hours)).isoformat()
+    deleted = 0
+    while True:
+        cur = conn.execute(
+            "DELETE FROM observations WHERE id IN ("
+            " SELECT id FROM observations WHERE observed_at < ? LIMIT ?)",
+            (cutoff, batch),
+        )
+        deleted += cur.rowcount
+        if cur.rowcount < batch:
+            break
+    if deleted:
+        conn.commit()
+    return deleted
+
+
 def historical_session(
     conn: sqlite3.Connection, lt: LiveTrain | None, train_number: str, minutes: int
 ) -> dict:

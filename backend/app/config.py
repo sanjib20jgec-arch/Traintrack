@@ -31,6 +31,11 @@ class Settings:
     # Phase 9: if set, write endpoints (POST alerts/resolve) require X-API-Key.
     # Unset (dev/demo default) = open, matching previous behaviour.
     write_api_key: str = os.getenv("BR3D_WRITE_API_KEY", "").strip()
+    # Observation archive retention (hours). The simulator writes ~1.6M rows/day
+    # (111 trains sampled every 6 s); replay only ever reads the last 24 h, so
+    # older rows are pruned. <= 0 disables pruning (archive kept forever).
+    observation_retention_hours: float = float(
+        os.getenv("BR3D_OBSERVATION_RETENTION_HOURS", "24"))
 
 
 settings = Settings()

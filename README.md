@@ -63,6 +63,10 @@ cmd /c npm run dev
 Open <http://localhost:3000>. API docs: <http://127.0.0.1:8000/docs>.
 
 Environment overrides use the `BR3D_` prefix — see [`backend/.env.example`](backend/.env.example).
+Notable ones: `BR3D_TICK_SECONDS` (simulator cadence, never changes simulated behaviour — the delay
+model is wall-clock based), `BR3D_OBSERVATION_RETENTION_HOURS` (default 24; the simulated
+observation archive is pruned in batches every ~5 min so it does not grow forever),
+`BR3D_WRITE_API_KEY` (locks alert writes behind `X-API-Key`), `BR3D_WEATHER_ENABLED`.
 
 ## Tests
 
@@ -108,9 +112,9 @@ straight line and are labelled `mixed` / `schematic` in `/api/v1/routes` and `/a
 | `GET /api/v1/trains/` | List with search, category/zone/status/freshness filters, sorting |
 | `GET /api/v1/trains/{number}` | Detail: stops, route polyline, trajectory, telemetry |
 | `GET /api/v1/trains/historical/session?train_number=&minutes=` | Replay points (`basis: recorded` from the observation archive, else `reconstructed`) |
-| `GET /api/v1/stations/`, `/api/v1/stations/{code}` | Station list/detail with upcoming trains and ETAs |
+| `GET /api/v1/stations/`, `/api/v1/stations/{code}` | Station list/detail with upcoming trains and ETAs (list is filtered/ordered/paged in SQL, `ETag` + 30 s `Cache-Control`, `trains_served` computed per page) |
 | `GET /api/v1/alerts/`, `POST /api/v1/alerts/`, `POST /api/v1/alerts/{id}/resolve` | Alerts with dedup + resolution |
-| `GET /api/v1/zones`, `/api/v1/routes`, `/api/v1/analytics` | Zones with divisions, route geometry, national analytics |
+| `GET /api/v1/zones`, `/api/v1/routes`, `/api/v1/analytics` | Zones with divisions (hulls cached per dataset fingerprint), route geometry, national analytics (station traffic via one grouped query) |
 | `WS /api/v1/stream` | Binary telemetry stream |
 
 ## Project structure
@@ -154,7 +158,7 @@ external/licensed input are explicitly still pending rather than faked.
 | 5 Dashboards | Done: train panel with speedometer + journey stops, station panel with explicit arrivals/departures split and ETAs, search + zone/status filters |
 | 6 National intelligence | Done: analytics API + charts UI (delay/zone/category distributions, station traffic, punctuality) |
 | 7 Advanced features | Done: 30-minute replay (recorded simulated archive, reconstructed fallback), alerts with dedup/resolve, mobile layout, zoom-gated 3D station blocks (Phase 9); weather layer framework added in Phase 9 (Open-Meteo, disabled by default — enable with `BR3D_WEATHER_ENABLED=true`) |
-| 8 Testing & deployment | Done: backend pytest suite (temp DB; 31 tests incl. geographic-accuracy, dataset-scale, delay-model and RailGrid-import tests) + frontend vitest suite; Dockerfiles fixed (see below) but images not built/verified in the dev sandbox (no Docker there) |
+| 8 Testing & deployment | Done: backend pytest suite (temp DB; 38 tests incl. geographic-accuracy, dataset-scale, delay-model, retention, station-query/ETag and RailGrid-import tests) + frontend vitest suite; Dockerfiles fixed (see below) but images not built/verified in the dev sandbox (no Docker there) |
 | 9 Map/model upgrades + hardening | Done: map-settings panel (persisted in browser) with layer toggles + Esri/OSM basemap switch, indicative zone-extent hulls, procedural train models, 3D station blocks, weather endpoint/panel (never fabricates data), optional write-API key (`BR3D_WRITE_API_KEY` → `X-API-Key` on alert writes), GitHub Actions CI (`.github/workflows/ci.yml`) |
 | 10 Code-only completion | Done: division filter (API `GET /stations/?division=` + sidebar stations-tab select, 300ms debounced search), continuous camera follow-lock for the selected train, category-specific procedural train models (rajdhani/shatabdi/duronto/express/freight specs via `/routes` category), auto-alert rules (simulator delay ≥30m creates deduped `[AUTO]` alert, auto-resolves below 5m), freshness chart in analytics, deep-link routes (`/train/[number]`, `/station/[code]`, `/zones`, `/historical?train=`), geographic-accuracy + geometry-performance backend tests and vitest frontend tests (frame codec, position merging) |
 
