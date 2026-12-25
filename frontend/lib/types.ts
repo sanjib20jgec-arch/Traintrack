@@ -1,0 +1,136 @@
+export interface LatLng { lat: number; lng: number }
+
+export interface TrainListItem {
+  train_number: string;
+  train_name: string;
+  category: string;
+  origin: string;
+  destination: string;
+  zone: string;
+  avg_speed_kmh: number;
+  status: string;
+  current_location: LatLng | null;
+  speed_kmh: number;
+  heading: number;
+  delay_minutes: number;
+  route_progress: number;
+  progress_km: number;
+  total_km: number;
+  data_freshness: string;
+  last_updated: string | null;
+}
+
+export interface TrainStop {
+  sequence: number;
+  station_code: string;
+  station_name: string;
+  latitude: number;
+  longitude: number;
+  scheduled_arrival: string | null;
+  scheduled_departure: string | null;
+  estimated_arrival: string | null;
+  estimated_departure: string | null;
+  distance_km: number;
+  status: string;
+  eta_minutes: number | null;
+  delay_minutes: number;
+}
+
+export interface TrainDetail extends TrainListItem {
+  stops: TrainStop[];
+  route: [number, number][]; // [lng, lat]
+  route_source: string;
+  trajectory: ReplayPoint[];
+  telemetry: Record<string, unknown>;
+}
+
+export interface ReplayPoint {
+  lat: number; lng: number;
+  speed_kmh: number | null; heading: number | null;
+  delay_minutes: number | null; timestamp: string;
+}
+
+export interface HistoricalSession {
+  train_number: string; minutes: number;
+  basis: "recorded" | "reconstructed";
+  points: ReplayPoint[];
+}
+
+export interface StationListItem {
+  code: string; name: string;
+  latitude: number; longitude: number;
+  zone: string; zone_name: string; division: string;
+  platform_count: number; type: string; trains_served: number;
+}
+
+export interface StationTrainEntry {
+  train_number: string; train_name: string; category: string;
+  origin: string; destination: string;
+  scheduled_arrival: string | null; scheduled_departure: string | null;
+  estimated_arrival: string | null; estimated_departure: string | null;
+  delay_minutes: number; eta_minutes: number | null; status: string;
+  current_location: LatLng | null;
+}
+
+export interface StationDetail extends Omit<StationListItem, "trains_served"> {
+  arriving_trains: StationTrainEntry[];
+  departing_trains: StationTrainEntry[];
+  next_arrivals: StationTrainEntry[];
+  next_departures: StationTrainEntry[];
+}
+
+export interface RailAlert {
+  id: number; reference_type: string; reference_id: string;
+  alert_type: string; severity: string; title: string;
+  description: string | null; status: string;
+  created_at: string; resolved_at: string | null;
+}
+
+export interface RouteGeometry {
+  train_number: string; train_name: string;
+  source: string; points: [number, number][];
+}
+
+export interface Overview {
+  total_trains: number; running_trains: number; delayed_trains: number;
+  average_delay_minutes: number; max_delay_minutes: number; on_time_pct: number;
+  total_stations: number; total_zones: number; total_divisions: number;
+  data_freshness: Record<string, number>;
+  zone_breakdown: { code: string; trains: number; running: number; delayed: number; avg_delay_minutes: number }[];
+  mode: string;
+}
+
+export interface Analytics {
+  delay_distribution: { label: string; count: number }[];
+  punctuality: { on_time_pct: number; average_delay_minutes: number; max_delay_minutes: number };
+  zone_distribution: { zone: string; trains: number }[];
+  category_distribution: { category: string; trains: number }[];
+  station_traffic: { code: string; name: string; trains: number }[];
+  data_freshness: Record<string, number>;
+}
+
+export interface LiveFrame extends LatLng {
+  train_number: string; heading: number; delay_minutes: number;
+}
+
+export interface ZoneInfo {
+  id: number; code: string; name: string;
+  station_count: number; train_count: number;
+  /** [lng, lat] hull points — indicative station hull, NOT an official boundary */
+  extent: [number, number][];
+  extent_kind: string;
+  divisions: { id: number; name: string; code: string; station_count: number }[];
+}
+
+export interface WeatherResponse {
+  status: "ok" | "unconfigured" | string;
+  station: string | null; station_name: string | null;
+  lat: number; lng: number; provider: string;
+  detail?: string;
+  observed_at?: string | null;
+  temperature_c?: number | null;
+  weather_code?: number | null;
+  wind_kmh?: number | null;
+  wind_direction_deg?: number | null;
+  fetched_at?: string;
+}
