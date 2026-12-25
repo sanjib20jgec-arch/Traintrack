@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..database import db_session
 from ..simulation import TelemetryHub
-from .helpers import get_hub, train_item
+from .helpers import get_hub
 
 router = APIRouter(prefix="/stations", tags=["stations"])
 

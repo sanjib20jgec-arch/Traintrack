@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -52,11 +51,8 @@ def list_trains(
     order: str = "asc",
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500, alias="pageSize"),
-    page_size_alias: int | None = Query(None, alias="page_size"),
     hub: TelemetryHub = Depends(get_hub),
 ):
-    if page_size_alias is not None:
-        page_size = page_size_alias
     with db_session() as conn:
         rows = conn.execute("SELECT * FROM trains").fetchall()
     items = [train_item(r, hub) for r in rows]

@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { settleAll } from "../lib/settled";
 import type {
   Analytics, FeedStats, Overview, RailAlert, RouteGeometry, StationListItem, TrainListItem, ZoneInfo,
 } from "../lib/types";
@@ -14,6 +15,8 @@ export interface RailData {
   zones: ZoneInfo[];
   analytics: Analytics | null;
   feedStats: FeedStats | null;
+  /** Names of REST sources that failed on the most recent poll. */
+  failed: string[];
   connected: boolean;
   lastUpdated: Date | null;
   refresh: () => void;
@@ -31,6 +34,7 @@ export function useRailData(): RailData {
   const [zones, setZones] = useState<ZoneInfo[]>([]);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [feedStats, setFeedStats] = useState<FeedStats | null>(null);
+  const [failed, setFailed] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const alive = useRef(true);
@@ -39,22 +43,31 @@ export function useRailData(): RailData {
   const load = useCallback(async (includeStations = false) => {
     try {
       const wantStations = includeStations || !stationsLoaded.current;
-      const [ov, tr, al, ro, an, zn, st, fs] = await Promise.all([
-        api.overview(), api.trains(), api.alerts(), api.routes(), api.analytics(), api.zones(),
-        wantStations ? api.stations() : Promise.resolve(null),
-        api.feedStats().catch(() => null),
-      ]);
+      // allSettled semantics: one failing endpoint must not blank the refresh.
+      const { values, failed: failedKeys } = await settleAll({
+        overview: api.overview(),
+        trains: api.trains(),
+        alerts: api.alerts(),
+        routes: api.routes(),
+        analytics: api.analytics(),
+        zones: api.zones(),
+        stations: wantStations ? api.stations() : Promise.resolve(null),
+        feedStats: api.feedStats().catch(() => null),
+      });
       if (!alive.current) return;
-      setOverview(ov);
-      setTrains(tr.trains);
-      setAlerts(al.alerts);
-      setRoutes(ro.routes);
-      setAnalytics(an);
-      setZones(zn.zones);
-      if (st) { setStations(st.stations); stationsLoaded.current = true; }
-      if (fs) setFeedStats(fs);
-      setConnected(true);
-      setLastUpdated(new Date());
+      if (values.overview) setOverview(values.overview);
+      if (values.trains) setTrains(values.trains.trains);
+      if (values.alerts) setAlerts(values.alerts.alerts);
+      if (values.routes) setRoutes(values.routes.routes);
+      if (values.analytics) setAnalytics(values.analytics);
+      if (values.zones) setZones(values.zones.zones);
+      if (values.stations) { setStations(values.stations.stations); stationsLoaded.current = true; }
+      if (values.feedStats) setFeedStats(values.feedStats);
+      setFailed(failedKeys.map(String));
+      // "connected" = the core sources answered; partial failures are surfaced
+      // separately instead of pretending the whole feed is down.
+      setConnected(Boolean(values.overview || values.trains));
+      if (values.overview || values.trains) setLastUpdated(new Date());
     } catch {
       if (alive.current) setConnected(false);
     }
@@ -69,5 +82,8 @@ export function useRailData(): RailData {
 
   const refresh = useCallback(() => { void load(true); }, [load]);
 
-  return { overview, trains, stations, alerts, routes, zones, analytics, feedStats, connected, lastUpdated, refresh };
+  return {
+    overview, trains, stations, alerts, routes, zones, analytics, feedStats,
+    failed, connected, lastUpdated, refresh,
+  };
 }

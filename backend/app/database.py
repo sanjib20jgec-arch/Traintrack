@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS observations (
 );
 CREATE INDEX IF NOT EXISTS idx_observations_train_time
     ON observations(train_number, observed_at);
+-- Station lookups (arrivals/departures, analytics traffic) join and count on
+-- train_stops.station_code; without this the catalog-wide counts full-scan.
+CREATE INDEX IF NOT EXISTS idx_train_stops_station
+    ON train_stops(station_code);
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reference_type TEXT NOT NULL,

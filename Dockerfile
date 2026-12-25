@@ -19,7 +19,8 @@ USER appuser
 
 EXPOSE 8000
 
-# python:3.12-slim has no curl — healthcheck via stdlib urllib.
+# python:3.12-slim has no curl — healthcheck via stdlib urllib. /health returns
+# 503 when simulator ticks go stale, so a stalled telemetry loop is restarted.
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)" || exit 1
 

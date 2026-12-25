@@ -1,0 +1,9 @@
+# node_modules/.next are recreated inside the image; public/cesium is copied
+# from node_modules by the prebuild step.
+node_modules
+.next
+public/cesium
+*.log
+.env
+.env.*
+*.tsbuildinfo

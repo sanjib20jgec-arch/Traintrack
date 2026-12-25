@@ -226,3 +226,135 @@ def test_frame_codec_roundtrip():
     train, lng, lat, heading, delay = struct.unpack(">iiiHH", frame)
     assert train == 12951 and delay == 42
     assert lng == round(72.8282 * 100000) and lat == round(18.972 * 100000)
+
+
+def test_health_reports_simulator_liveness(client):
+    body = client.get("/api/v1/health").json()
+    assert body["status"] == "healthy"
+    sim = body["simulator"]
+    assert sim["status"] == "healthy" and sim["last_tick_at"]
+    assert sim["error_count"] == 0 and sim["last_error"] is None
+    prov = [p for p in body["providers"] if "simulator" in p["name"]][0]
+    assert prov["status"] == "healthy"
+
+
+def test_health_degrades_and_returns_503_when_ticks_stall(client):
+    """A stalled simulator must stop reporting green (docker healthcheck)."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.main import hub
+
+    original = hub.last_tick_at
+    try:
+        hub.last_tick_at = datetime.now(timezone.utc) - timedelta(seconds=120)
+        r = client.get("/api/v1/health")
+        assert r.status_code == 503
+        assert r.json()["status"] == "unhealthy"
+        assert r.json()["simulator"]["status"] == "unhealthy"
+    finally:
+        hub.last_tick_at = original
+
+
+def test_simulator_loop_survives_a_failed_tick(monkeypatch):
+    """The loop used to die silently on the first exception."""
+    import asyncio
+
+    from app import main as main_module
+
+    calls = {"n": 0}
+
+    def boom(_seconds):
+        calls["n"] += 1
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(main_module.hub, "tick", boom)
+    monkeypatch.setattr(main_module.settings, "tick_seconds", 0.01)
+    errors_before = main_module.hub.error_count
+
+    async def run():
+        task = asyncio.create_task(main_module.simulator_loop())
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with __import__("contextlib").suppress(asyncio.CancelledError):
+            await task
+
+    try:
+        asyncio.run(run())
+        assert calls["n"] >= 3  # kept looping instead of dying on the first error
+        assert main_module.hub.error_count >= errors_before + 3
+        assert "database is locked" in (main_module.hub.last_error or "")
+    finally:  # leave the shared hub clean for order-independent tests
+        main_module.hub.error_count = errors_before
+        main_module.hub.last_error = None
+        main_module.hub.last_error_at = None
+
+
+def test_delay_model_stays_realistic_over_an_hour():
+    """Regression: a per-tick random walk pinned 110/111 trains at the 150 min
+    cap after one hour and flooded the auto-alert board."""
+    from app.database import connect, init_db, seed_if_empty
+    from app.simulation import DELAY_CEIL, TelemetryHub
+
+    conn = connect()
+    try:
+        init_db(conn)
+        seed_if_empty(conn)
+        hub = TelemetryHub()
+        hub.load(conn)
+    finally:
+        conn.close()
+    for _ in range(1800):  # 1 hour at the 2 s tick
+        hub.tick(2.0)
+    delays = [lt.delay_minutes for lt in hub.snapshot()]
+    mean = sum(delays) / len(delays)
+    delayed = sum(1 for d in delays if d >= 30)
+    assert mean < 30, f"mean delay {mean:.1f} min after 1 h is not realistic"
+    assert delayed < len(delays) * 0.25, f"{delayed}/{len(delays)} trains delayed after 1 h"
+    assert all(d < DELAY_CEIL for d in delays)
+    assert any(d < 10 for d in delays)  # fleet is not uniformly late
+
+
+def test_delay_model_is_tick_rate_independent():
+    """Same simulated hour, different tick sizes -> comparable fleet delay.
+
+    Exercises the delay process directly (one chain per seed) so this stays a
+    fast test, unlike driving 111 trains through 7,200 ticks.
+    """
+    import random
+
+    from app.simulation import LiveTrain, TelemetryHub
+
+    hub = TelemetryHub()
+
+    def mean_delay(tick_seconds: float, seeds: int = 8) -> float:
+        finals = []
+        for seed in range(seeds):
+            lt = LiveTrain(train_number=str(12951 + seed), points=[], cum=[],
+                           total_km=0.0, stop_distances=[],
+                           rng=random.Random(seed + 7), delay_minutes=25)
+            for _ in range(int(3600 / tick_seconds)):
+                hub._advance_delay(lt, tick_seconds / 60.0)
+            finals.append(lt.delay_minutes)
+        return sum(finals) / len(finals)
+
+    slow, fast = mean_delay(2.0), mean_delay(0.5)
+    assert abs(slow - fast) < 8, f"2 s tick -> {slow:.1f} min, 0.5 s tick -> {fast:.1f} min"
+
+
+def test_train_stops_station_index_exists():
+    from app.database import connect
+
+    conn = connect()
+    try:
+        names = {r[1] for r in conn.execute("PRAGMA index_list(train_stops)")}
+    finally:
+        conn.close()
+    assert "idx_train_stops_station" in names
+
+
+def test_page_size_alias_is_rejected(client):
+    """?page_size= bypassed the le=500 cap; only ?pageSize= is supported."""
+    assert client.get("/api/v1/trains/", params={"page_size": 100000}).status_code == 200
+    r = client.get("/api/v1/trains/?page_size=100000")
+    assert r.json()["pageSize"] <= 500  # unknown param ignored, cap still enforced
+    assert client.get("/api/v1/trains/", params={"pageSize": 100000}).status_code == 422

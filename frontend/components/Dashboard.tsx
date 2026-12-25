@@ -140,6 +140,11 @@ export default function Dashboard({ initialTrain, initialStation, initialTab }: 
             Real network: <b>{data.feedStats.train_services.toLocaleString()}</b> services · <b>{data.feedStats.railgrid_station_codes.toLocaleString()}</b> stations
           </span>
         )}
+        {data.failed.length > 0 && (
+          <span className="stat-chip warn" title={`REST sources failing: ${data.failed.join(", ")}`}>
+            ⚠ {data.failed.length} source{data.failed.length > 1 ? "s" : ""} failing
+          </span>
+        )}
         <span className="stat-chip">{data.lastUpdated ? data.lastUpdated.toLocaleTimeString() : "…"}</span>
       </header>
 
