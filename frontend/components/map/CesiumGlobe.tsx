@@ -184,6 +184,12 @@ export default function CesiumGlobe(p: Props) {
                 ent.point.pixelSize = new CesiumNow.ConstantProperty(
                   base + (num === selectedTrainRef.current ? 7 : 0));
               }
+              // Labels only below national zoom (bucket 2 = far view),
+              // otherwise 100+ labels collide into unreadable clutter.
+              if (ent.label) {
+                ent.label.show = new CesiumNow.ConstantProperty(
+                  settingsRef.current.labels && bucket < 2);
+              }
             });
           }
           // Camera follow-lock: translate the camera by the selected
@@ -368,7 +374,7 @@ export default function CesiumGlobe(p: Props) {
       if (ent.point?.color) {
         ent.point.color = new Cesium.ConstantProperty(trainColor(Cesium, num));
       }
-      if (ent.label) ent.label.show = new Cesium.ConstantProperty(p.settings.labels);
+      // Label visibility is altitude-gated in the animation loop/applySettings.
     });
     stationEntities.current.forEach((ent, code) => {
       if (ent.point) ent.point.pixelSize = new Cesium.ConstantProperty(code === p.selectedStation ? 13 : 7);
@@ -387,6 +393,10 @@ export default function CesiumGlobe(p: Props) {
     zoneEntities.current.forEach((ent) => { ent.show = s.zoneExtents; });
     if (boundaryDs.current) boundaryDs.current.show = s.boundary;
     trainModels.current.forEach((parts) => parts.forEach((b: any) => { b.show = s.trainModels; }));
+    const alt = viewer.camera.positionCartographic?.height ?? 5_000_000;
+    trainEntities.current.forEach((ent) => {
+      if (ent.label) ent.label.show = new Cesium.ConstantProperty(s.labels && alt < 1_800_000);
+    });
     if (s.imagery !== imageryKind.current) {
       imageryKind.current = s.imagery;
       viewer.imageryLayers.removeAll();

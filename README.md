@@ -5,8 +5,10 @@ zones/divisions, major stations, route geometry, live-updating train markers ove
 WebSocket stream, train/station detail panels, alerts, historical replay and national
 statistics.
 
-> **Data provenance:** the network dataset (17 zones, 45 divisions, 55 stations, 17 long-distance
-> trains, schedules, alerts) is a **seeded demo dataset**. Train movement is generated locally by
+> **Data provenance:** the network dataset (17 zones, divisions, 107 stations, 111 trains
+> incl. clearly-labelled illustrative MEMU/freight demo services, schedules, alerts) is a
+> **seeded demo dataset** — a sample of India's network (which has ~7,300 stations and
+> thousands of daily trains), simulated locally. It is **not** a live NTES/Indian Railways feed. Train movement is generated locally by
 > a telemetry simulator and recorded as **simulated observations**. This is **not** an NTES or
 > Indian Railways live feed. Route geometry comes from **OpenStreetMap** (`© OpenStreetMap
 > contributors`, ODbL) via the Overpass API; any leg that could not be matched falls back to a
@@ -142,7 +144,7 @@ external/licensed input are explicitly still pending rather than faked.
 | Phase | Status |
 |---|---|
 | 1 Foundation | Done for dev runtime (Next.js 15 + FastAPI + SQLite; plain CSS theme instead of Tailwind; PostGIS migration `backend/migrations/001_postgis.sql` is the production target, not run against live PG here) |
-| 2 Railway infrastructure | Done as DEMO seed: 17 zones, 67 divisions, 89 stations, 17 trains seeded (Eastern Railway included); OSM import script done with schematic fallback (run `scripts/import_osm_tracks.py` with internet access to Overpass to replace schematic legs); indicative zone extents (station hulls) added in Phase 9 — official zone boundary polygons still pending an authoritative source |
+| 2 Railway infrastructure | Done as DEMO seed: 17 zones, 68 divisions, 107 stations, 111 trains seeded (Eastern Railway included; expanded from the original 17-train/89-station sample — still a demo subset of the real ~7,300-station, thousands-of-trains network); OSM import script done with schematic fallback (run `scripts/import_osm_tracks.py` with internet access to Overpass to replace schematic legs); indicative zone extents (station hulls) added in Phase 9 — official zone boundary polygons still pending an authoritative source |
 | 3 Train data engine | Done for DEMO: provider registry + health, observation archive, freshness, binary WS, rate limiting; NTES ingestion not connected (no authorized feed configured; provider is disabled/unconfigured, scraping is out of scope per requirements); cache is in-process (Redis is the optional `prod` profile) |
 | 4 3D train engine | Track-based positioning along route geometry (schematic until OSM import), client-side interpolation, heading and camera fly-to done; Phase 9 adds procedural 3D train models (loco + coaches, exaggerated scale, toggleable) — a sourced GLTF asset can replace them later |
 | 5 Dashboards | Done: train panel with speedometer + journey stops, station panel with explicit arrivals/departures split and ETAs, search + zone/status filters |

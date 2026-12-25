@@ -1,5 +1,7 @@
-"""Seeded reference dataset (DEMO): 17 zones, divisions, ~80 major stations,
-17 long-distance trains with stops/schedules, schematic route geometry
+"""Seeded reference dataset (DEMO): 17 zones, divisions, ~107 major stations,
+111 trains with stops/schedules (94 extended services beyond the original
+17-train sample, incl. clearly-labelled illustrative MEMU/freight demo
+services), schematic route geometry
 (straight lines between consecutive stops, labelled `schematic` until the
 OSM import script replaces them) and a few seed alerts.
 
@@ -43,7 +45,7 @@ DIVISIONS: dict[str, list[str]] = {
     "SER": ["Kharagpur", "Chakradharpur", "Ranchi", "Adra"],
     "SECR": ["Bilaspur", "Raipur", "Nagpur"],
     "SCR": ["Secunderabad", "Hyderabad", "Guntakal", "Nanded", "Vijayawada"],
-    "SR": ["Chennai", "Madurai", "Tiruchchirappalli", "Palghat", "Salem"],
+    "SR": ["Chennai", "Madurai", "Tiruchchirappalli", "Palghat", "Salem", "Thiruvananthapuram"],
     "ECOR": ["Khurda Road", "Waltair", "Sambalpur"],
     "SWR": ["Hubballi", "Bengaluru", "Mysuru"],
     "NWR": ["Jaipur", "Ajmer", "Bikaner", "Jodhpur"],
@@ -145,6 +147,24 @@ STATIONS: list[tuple] = [
     ("LMG", "Lumding Junction", 25.7520, 93.1830, "NFR", "Lumding", "major", 4),
     ("TSK", "Tinsukia Junction", 27.4910, 95.3610, "NFR", "Tinsukia", "major", 4),
     ("ESP", "Esplanade (Kolkata Metro)", 22.5640, 88.3500, "MR", "Kolkata Metro", "metro", 2),
+    ("DDN", "Dehradun", 30.3160, 78.0420, "NR", "Moradabad", "major", 5),
+    ("KLK", "Kalka", 30.8340, 76.9540, "NR", "Ambala", "major", 3),
+    ("NZM", "Hazrat Nizamuddin", 28.5880, 77.2540, "NR", "Delhi", "junction", 9),
+    ("ANVT", "Anand Vihar Terminal", 28.6520, 77.3130, "NR", "Delhi", "junction", 7),
+    ("FZR", "Firozpur Cantt", 30.9140, 74.6140, "NR", "Firozpur", "major", 4),
+    ("SAI", "Shirdi", 19.7640, 74.4760, "CR", "Solapur", "major", 3),
+    ("LTT", "Lokmanya Tilak Terminus", 19.0740, 72.8940, "CR", "Mumbai", "major", 7),
+    ("SBI", "Sabarmati Junction", 23.0610, 72.5800, "WR", "Ahmedabad", "major", 4),
+    ("TPTY", "Tirupati", 13.6280, 79.4190, "SR", "Chennai", "major", 4),
+    ("CAPE", "Kanyakumari", 8.0880, 77.5530, "SR", "Madurai", "major", 3),
+    ("GUV", "Guruvayur", 10.5950, 76.0370, "SR", "Palghat", "major", 3),
+    ("TVC", "Thiruvananthapuram Central", 8.4870, 76.9520, "SR", "Thiruvananthapuram", "junction", 5),
+    ("DBG", "Darbhanga Junction", 26.1220, 85.8960, "ECR", "Samastipur", "junction", 4),
+    ("CPR", "Chhapra Junction", 25.7850, 84.7650, "ECR", "Sonpur", "junction", 4),
+    ("KIR", "Katihar Junction", 25.5370, 87.5770, "NFR", "Katihar", "junction", 4),
+    ("SBP", "Sambalpur Junction", 21.4650, 83.9750, "ECOR", "Sambalpur", "junction", 4),
+    ("JAT", "Jammu Tawi", 32.6920, 74.8720, "NR", "Firozpur", "junction", 5),
+    ("RXL", "Raxaul Junction", 26.9820, 84.5040, "ECR", "Sonpur", "major", 3),
 ]
 
 STATION_BY_CODE = {s[0]: s for s in STATIONS}
@@ -229,7 +249,7 @@ def seed_all(conn: sqlite3.Connection) -> None:
             (code, name, zone_ids[zone], div_ids[(zone, div)], lat, lng, platforms, stype),
         )
 
-    for number, name, category, stops, zone, avg_speed, start in TRAINS:
+    for number, name, category, stops, zone, avg_speed, start in TRAINS + EXTENDED_TRAINS:
         missing = [c for c in stops if c not in STATION_BY_CODE]
         if missing:
             raise ValueError(f"Train {number} references unknown stations: {missing}")
@@ -267,3 +287,110 @@ def seed_all(conn: sqlite3.Connection) -> None:
             (ref_type, ref_id, atype, severity, title, desc),
         )
     conn.commit()
+
+# Extended seeded services (still DEMO seed data, not live NTES records):
+# well-known long-distance trains added in the dataset expansion, plus a few
+# clearly-labelled illustrative MEMU/DEMU-style regional services (names
+# carry "(DEMO service)"). Stops reuse the seeded station network; geometry
+# remains schematic straight lines between stops until OSM import runs.
+# Format: number, name, category, stops, zone, avg_speed_kmh, start_time
+EXTENDED_TRAINS: list[tuple] = [
+    # Rajdhani / Duronto / Shatabdi
+    ("22691", "KSR Bengaluru Rajdhani Express", "rajdhani", ["SBC", "KPD", "BZA", "WL", "NGP", "BPL", "JHS", "AGC", "NDLS"], "SR", 80, "19:50"),
+    ("12431", "Thiruvananthapuram Rajdhani Express", "rajdhani", ["NDLS", "AGC", "JHS", "BPL", "ET", "NGP", "WL", "BZA", "GNT", "MAS", "KPD", "SA", "ED", "PGT", "TVC"], "NR", 74, "20:05"),
+    ("22823", "Bhubaneswar Rajdhani Express", "rajdhani", ["NDLS", "CNB", "PRYJ", "STA", "KTE", "BSP", "R", "VZM", "BAM", "BBS"], "ECOR", 80, "12:00"),
+    ("12433", "Chennai Rajdhani Express", "rajdhani", ["NDLS", "AGC", "JHS", "BPL", "NGP", "WL", "SC", "BZA", "GNT", "MAS"], "SR", 78, "15:55"),
+    ("12953", "August Kranti Rajdhani Express", "rajdhani", ["MMCT", "BVI", "ST", "BRC", "RTM", "KOTA", "MTJ", "NZM"], "WR", 85, "17:05"),
+    ("12436", "Dibrugarh Rajdhani Express", "rajdhani", ["ANVT", "NDLS", "CNB", "PRYJ", "PNBE", "SPJ", "KIR", "NJP", "APDJ", "GHY", "LMG", "TSK"], "NFR", 72, "13:55"),
+    ("12441", "Bilaspur Rajdhani Express", "rajdhani", ["NDLS", "CNB", "PRYJ", "STA", "KTE", "BSP"], "SECR", 80, "17:10"),
+    ("12453", "Ranchi Rajdhani Express", "rajdhani", ["NDLS", "CNB", "PRYJ", "DDU", "GAYA", "DHN", "TATA", "RNC"], "SER", 72, "17:10"),
+    ("12267", "Mumbai Duronto Express", "duronto", ["MMCT", "BVI", "ST", "BRC", "RTM", "KOTA", "MTJ", "NDLS"], "WR", 88, "23:05"),
+    ("12285", "Secunderabad Duronto Express", "duronto", ["SC", "WL", "NGP", "BPL", "JHS", "AGC", "NDLS"], "SCR", 80, "06:00"),
+    ("12295", "Bengaluru Duronto Express", "duronto", ["SBC", "KPD", "BZA", "WL", "NGP", "BPL", "JHS", "AGC", "NDLS"], "SWR", 80, "23:55"),
+    ("12297", "Pune Duronto Express", "duronto", ["PUNE", "DD", "BSL", "ET", "BPL", "JHS", "AGC", "NDLS"], "CR", 76, "20:10"),
+    ("12274", "Howrah Puri Duronto Express", "duronto", ["HWH", "KGP", "BBS", "PURI"], "ER", 78, "22:35"),
+    ("12004", "Lucknow Shatabdi Express", "shatabdi", ["LKO", "CNB", "NDLS"], "NR", 88, "06:55"),
+    ("12033", "Kanpur Shatabdi Express", "shatabdi", ["CNB", "NDLS"], "NCR", 90, "15:10"),
+    ("12015", "Ajmer Shatabdi Express", "shatabdi", ["NDLS", "JP", "AII"], "NWR", 95, "06:10"),
+    ("12059", "Kota Shatabdi Express", "shatabdi", ["NDLS", "MTJ", "KOTA"], "WCR", 92, "06:00"),
+    ("12011", "Kalka Shatabdi Express", "shatabdi", ["NDLS", "UMB", "CDG", "KLK"], "NR", 85, "07:40"),
+    ("12018", "Dehradun Shatabdi Express", "shatabdi", ["NDLS", "UMB", "CDG", "DDN"], "NR", 82, "17:00"),
+    ("12028", "Chennai Bengaluru Shatabdi Express", "shatabdi", ["MAS", "KPD", "SBC"], "SR", 88, "06:00"),
+    ("12078", "Secunderabad Vijayawada Shatabdi Express", "shatabdi", ["SC", "WL", "BZA"], "SCR", 85, "06:15"),
+    ("12075", "Bhubaneswar Howrah Jan Shatabdi Express", "shatabdi", ["BBS", "KGP", "HWH"], "ECOR", 80, "06:25"),
+    ("12044", "Bhubaneswar New Delhi Jan Shatabdi Express", "shatabdi", ["BBS", "VZM", "WL", "NGP", "BPL", "JHS", "AGC", "NDLS"], "ECOR", 78, "06:10"),
+    ("12467", "Bikaner Shatabdi Express", "shatabdi", ["NDLS", "JP", "BKN"], "NWR", 82, "05:55"),
+    ("12050", "Gatimaan Express", "shatabdi", ["NDLS", "MTJ", "AGC", "GWA"], "NCR", 100, "08:10"),
+    ("12037", "Firozpur Shatabdi Express", "shatabdi", ["NDLS", "UMB", "LDH", "FZR"], "NR", 84, "07:25"),
+    ("12008", "Mysuru Shatabdi Express", "shatabdi", ["SBC", "MYS"], "SWR", 78, "18:15"),
+    # Express / Superfast / Sampark Kranti / Garib Rath
+    ("12205", "Nanda Devi Express", "express", ["NDLS", "CDG", "DDN"], "NR", 70, "23:25"),
+    ("12280", "Taj Express", "express", ["NDLS", "MTJ", "AGC"], "NCR", 75, "07:15"),
+    ("12123", "Deccan Queen", "express", ["CSMT", "KYN", "PUNE"], "CR", 72, "17:10"),
+    ("12125", "Pragati Express", "express", ["CSMT", "KYN", "PUNE"], "CR", 74, "16:25"),
+    ("12129", "Azad Hind Express", "express", ["PUNE", "DD", "BSL", "ET", "BPL", "JBP", "KTE", "STA", "PRYJ", "DDU", "GAYA", "DHN", "ASN", "BWN", "HWH"], "CR", 62, "20:30"),
+    ("12701", "Jharkhand Sampark Kranti Express", "express", ["HYB", "SC", "WL", "BZA", "VSKP", "BBS", "KGP", "HWH"], "SCR", 68, "18:25"),
+    ("12721", "Hyderabad Hubballi Express", "express", ["HYB", "SC", "UBL"], "SCR", 60, "22:00"),
+    ("17229", "Secunderabad Shirdi Express", "express", ["SC", "WL", "NGP", "BSL", "NK", "SAI"], "SCR", 58, "18:15"),
+    ("18005", "Samaleswari Express", "express", ["HWH", "KGP", "TATA", "RNC", "BSP", "SBP"], "SER", 60, "19:05"),
+    ("18047", "Amaravati Express", "express", ["HWH", "KGP", "TATA", "BSP", "R", "NGP", "BSL", "NK", "PUNE", "MAO"], "SER", 58, "11:30"),
+    ("22807", "Chennai New Jalpaiguri Superfast Express", "express", ["MAS", "GNT", "BZA", "VSKP", "BBS", "KGP", "MLDT", "NJP"], "SR", 72, "22:55"),
+    ("22815", "Puri New Delhi Superfast Express", "express", ["PURI", "BAM", "VSKP", "BZA", "WL", "NGP", "BPL", "JHS", "AGC", "NDLS"], "ECOR", 70, "13:45"),
+    ("12303", "Poorva Express", "express", ["HWH", "BWN", "ASN", "DHN", "GAYA", "DDU", "PRYJ", "CNB", "NDLS"], "ER", 66, "08:00"),
+    ("12565", "Bihar Sampark Kranti Express", "express", ["DBG", "SPJ", "PNBE", "DDU", "PRYJ", "CNB", "NDLS"], "ECR", 68, "11:35"),
+    ("12561", "Swatantrata Senani Express", "express", ["NDLS", "CNB", "PRYJ", "DDU", "PNBE", "SPJ", "DBG"], "ECR", 66, "21:05"),
+    ("12510", "Guwahati Bengaluru Express", "express", ["GHY", "APDJ", "NJP", "MLDT", "HWH", "KGP", "BBS", "VSKP", "BZA", "KPD", "SBC"], "NFR", 62, "10:45"),
+    ("12504", "Kamakhya Sampark Kranti Express", "express", ["NDLS", "CNB", "PRYJ", "PNBE", "NJP", "APDJ", "GHY"], "NFR", 62, "15:20"),
+    ("12560", "Shiv Ganga Express", "express", ["VNS", "PRYJ", "CNB", "NDLS"], "NER", 76, "21:00"),
+    ("12915", "Ashram Express", "express", ["SBI", "ST", "BRC", "RTM", "KOTA", "MTJ", "NDLS"], "WR", 72, "15:15"),
+    ("12937", "Chhatrapati Shivaji Maharaj Terminus Patna Garib Rath Express", "express", ["MMCT", "BVI", "BRC", "RTM", "KOTA", "MTJ", "CNB", "PRYJ", "DDU", "PNBE"], "WR", 72, "13:35"),
+    ("12611", "Chennai Garib Rath Express", "express", ["MAS", "GNT", "BZA", "WL", "SC", "NGP"], "SR", 78, "20:05"),
+    ("12881", "Puri Anand Vihar Garib Rath Express", "express", ["PURI", "BAM", "VSKP", "BZA", "WL", "SC", "BPL", "NDLS", "ANVT"], "ECOR", 74, "13:05"),
+    ("12760", "Tirupati Express", "express", ["SC", "WL", "KPD", "TPTY"], "SCR", 64, "22:35"),
+    ("16381", "Kanyakumari Express", "express", ["MS", "TPJ", "MDU", "CAPE"], "SR", 62, "19:00"),
+    ("16340", "Nagercoil Express", "express", ["MS", "SA", "ED", "CBE", "PGT", "CAPE"], "SR", 58, "14:30"),
+    ("16127", "Guruvayur Express", "express", ["MS", "KPD", "SA", "ED", "CBE", "PGT", "GUV"], "SR", 56, "13:00"),
+    ("12609", "Mysuru Express", "express", ["MS", "KPD", "SBC", "MYS"], "SR", 66, "22:00"),
+    ("12627", "Karnataka Express", "express", ["MAS", "KPD", "SBC"], "SR", 70, "19:10"),
+    ("11014", "Coimbatore Express", "express", ["LTT", "KYN", "PUNE", "DD", "SA", "ED", "CBE"], "CR", 68, "21:55"),
+    ("15707", "Katihar Amritsar Express", "express", ["KIR", "BE", "LDH", "ASR"], "NFR", 58, "21:15"),
+    ("13151", "Jammu Tawi Kolkata Express", "express", ["JAT", "LDH", "UMB", "NDLS", "CNB", "PRYJ", "DDU", "GAYA", "DHN", "ASN", "HWH"], "NR", 64, "11:45"),
+    ("13005", "Amritsar Howrah Mail", "express", ["ASR", "LDH", "UMB", "NDLS", "CNB", "PRYJ", "DDU", "GAYA", "DHN", "ASN", "HWH"], "NR", 60, "07:30"),
+    ("13009", "Doon Express", "express", ["HWH", "BWN", "ASN", "DHN", "GAYA", "DDU", "PRYJ", "CNB", "NDLS", "UMB", "KLK", "DDN"], "ER", 60, "20:25"),
+    ("15909", "Avadh Assam Express", "express", ["NDLS", "CNB", "PRYJ", "DDU", "PNBE", "SPJ", "KIR", "NJP", "APDJ", "GHY", "LMG"], "NER", 60, "19:10"),
+    ("12488", "Sealdah Anand Vihar Express", "express", ["SDAH", "BWN", "ASN", "DHN", "GAYA", "DDU", "PRYJ", "CNB", "NDLS", "ANVT"], "ER", 70, "11:55"),
+    ("12747", "Visakha Express", "express", ["SC", "WL", "BZA", "VSKP"], "SCR", 72, "18:20"),
+    ("12703", "Falaknuma Express", "express", ["HWH", "KGP", "BBS", "VSKP", "BZA", "WL", "SC"], "ER", 68, "14:15"),
+    ("22863", "Howrah Yesvantpur Superfast Express", "express", ["HWH", "KGP", "BBS", "VSKP", "BZA", "KPD", "SBC"], "ER", 72, "11:00"),
+    ("15065", "Gorakhpur Patna Express", "express", ["GKP", "VNS", "PNBE"], "NER", 58, "21:40"),
+    ("12464", "Rajya Rani Express", "express", ["DDN", "BE", "LKO"], "NR", 66, "06:10"),
+    ("12860", "Gitanjali Express", "express", ["CSMT", "KYN", "NK", "BSL", "NGP", "BSP", "STA", "PRYJ", "DDU", "GAYA", "DHN", "ASN", "HWH"], "CR", 64, "18:05"),
+    ("11059", "Chhapra Lokmanya Tilak Express", "express", ["CPR", "PNBE", "PRYJ", "CNB", "JHS", "BPL", "INDB", "UJN", "RTM", "BVI", "LTT"], "ECR", 62, "12:10"),
+    ("15273", "Raxaul New Delhi Express", "express", ["RXL", "SPJ", "PNBE", "DDU", "PRYJ", "CNB", "NDLS"], "ECR", 60, "20:40"),
+    ("12451", "Shram Shakti Express", "express", ["NDLS", "CNB"], "NR", 78, "06:00"),
+    ("22845", "Bilaspur Tirupati Superfast Express", "express", ["BSP", "R", "VSKP", "BZA", "TPTY"], "SECR", 70, "23:30"),
+    ("18237", "Chhattisgarh Express", "express", ["BSP", "R", "NGP", "BPL", "JHS", "NDLS", "UMB", "LDH", "ASR"], "SECR", 60, "12:35"),
+    ("12495", "Bandara Mumbai Jodhpur Express", "express", ["BVI", "ST", "BRC", "RTM", "KOTA", "JP", "JU"], "WR", 64, "15:55"),
+    ("12483", "Hazrat Nizamuddin Jodhpur Express", "express", ["NZM", "MTJ", "KOTA", "JP", "JU"], "NR", 70, "20:45"),
+    ("12457", "Bikaner New Delhi Express", "express", ["BKN", "JP", "NDLS"], "NWR", 66, "19:20"),
+    ("12311", "Netaji Express", "express", ["HWH", "BWN", "ASN", "DHN", "GAYA", "DDU", "PRYJ", "CNB", "NDLS", "UMB", "CDG", "KLK"], "ER", 64, "21:35"),
+    ("16593", "Kacheguda Yesvantpur Express", "express", ["HYB", "SC", "KPD", "SBC"], "SCR", 66, "21:30"),
+    ("22641", "Thiruvananthapuram Chennai Express", "express", ["TVC", "PGT", "ED", "SA", "KPD", "MAS"], "SR", 66, "15:30"),
+    ("10103", "Konkan Kanya Express", "express", ["CSMT", "KYN", "MAO"], "CR", 62, "23:00"),
+    # Freight demonstrators (Western / Eastern Dedicated Freight Corridors)
+    ("30451", "Western DFC Freight (DEMO)", "freight", ["BVI", "ST", "BRC", "RTM", "KOTA", "JP", "NDLS"], "WR", 45, "04:00"),
+    ("30551", "Eastern DFC Freight (DEMO)", "freight", ["HWH", "ASN", "DHN", "DDU", "PRYJ", "CNB", "NDLS"], "ER", 45, "03:00"),
+    # Illustrative regional MEMU/DEMU services (labelled DEMO in name)
+    ("66601", "New Delhi Mathura MEMU (DEMO service)", "express", ["NDLS", "MTJ"], "NCR", 60, "07:00"),
+    ("66602", "Agra Jhansi MEMU (DEMO service)", "express", ["AGC", "GWA", "JHS"], "NCR", 58, "08:00"),
+    ("66611", "Kanpur Lucknow MEMU (DEMO service)", "express", ["CNB", "LKO"], "NR", 62, "09:00"),
+    ("66621", "Bhopal Itarsi MEMU (DEMO service)", "express", ["BPL", "ET"], "WCR", 58, "07:30"),
+    ("66631", "Nagpur Bilaspur MEMU (DEMO service)", "express", ["NGP", "R", "BSP"], "SECR", 60, "06:30"),
+    ("66641", "Pune Daund MEMU (DEMO service)", "express", ["PUNE", "DD"], "CR", 55, "08:30"),
+    ("66651", "Ahmedabad Surat MEMU (DEMO service)", "express", ["ADI", "BRC", "ST"], "WR", 62, "07:45"),
+    ("66661", "Bilaspur Kharagpur MEMU (DEMO service)", "express", ["BSP", "TATA", "KGP"], "SECR", 58, "10:00"),
+    ("66671", "Chennai Katpadi MEMU (DEMO service)", "express", ["MAS", "KPD"], "SR", 60, "06:45"),
+    ("66681", "Bengaluru Mysuru MEMU (DEMO service)", "express", ["SBC", "MYS"], "SWR", 62, "09:15"),
+    ("66691", "Guwahati New Jalpaiguri DEMU (DEMO service)", "express", ["GHY", "NJP"], "NFR", 55, "05:30"),
+    ("66701", "Bhubaneswar Khurda Road MEMU (DEMO service)", "express", ["BBS", "KUR"], "ECOR", 45, "07:00"),
+]

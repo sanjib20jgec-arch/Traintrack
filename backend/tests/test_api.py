@@ -212,6 +212,13 @@ def test_auto_alert_rules(client):
         lt.delay_minutes = original
 
 
+def test_dataset_scale(client):
+    # Seeded DEMO sample expanded beyond the original 17-train dataset.
+    ov = client.get("/api/v1/overview").json()
+    assert ov["total_trains"] >= 100
+    assert ov["total_stations"] >= 100
+
+
 def test_frame_codec_roundtrip():
     from app.simulation import encode_frame
     frame = encode_frame("12951", 72.8282, 18.972, 123.45, 42)
