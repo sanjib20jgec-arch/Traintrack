@@ -1,0 +1,95 @@
+version: "3.8"
+
+services:
+
+  # backend API
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bharat-rail-3d-backend
+    restart: unless-stopped
+    environment:
+      - ENVIRONMENT=production
+      - DATABASE_URL=postgresql://br3d_user:dev_password@db:5432/br3d_db
+      - REDIS_URL=redis://redis:6379/0
+      - NTES_PRIMARY_URL=http://www.ntesco.in:2062
+      - NTES_FALLBACK_URLS=http://10.25.10.43:2062,http://ntes.indianrail.gov.in:2062
+      - CORS_ORIGINS=https://bharat-rail3d.com,https://admin.bharat-rail3d.com
+      - WEBSOCKET_FRAME_SIZE=16
+      - DATA_FRESHNESS_FRESH=60
+      - DATA_FRESHNESS_AGING=180
+      - DATA_FRESHNESS_STALE=300
+      - HOST=0.0.0.0
+      - PORT=8000
+      - WORKERS=4
+      - LOG_LEVEL=info
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # PostgreSQL + PostGIS database
+  db:
+    image: postgis/postgis:15-master
+    container_name: bharat-rail-3d-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=br3d_user
+      - POSTGRES_PASSWORD=dev_password
+      - POSTGRES_DB=br3d_db
+      - POSTGRES_EXTENSIONS=postgis,rktpostal,pg_stat_statements
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./backend/migrations:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U br3d_user -d br3d_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis for cache & pub/sub
+  redis:
+    image: redis:7-alpine
+    container_name: bharat-rail-3d-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Frontend (Next.js)
+  frontend:
+    build:
+      context: frontend
+      dockerfile: Dockerfile.frontend
+    container_name: bharat-rail-3d-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+      - NEXT_PUBLIC_WS_URL=ws://localhost:8000/api/v1/stream
+      - NODE_ENV=production
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  redis_data:

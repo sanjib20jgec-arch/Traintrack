@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "freeai/auto/coding:free",
+  "providers": {
+    "freeai": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://www.freeai.com/api/v1",
+        "apiKey": "fai_7b-wmLjvva6ogoPo6QW2k88Rlzt_LxEd"
+      },
+      "models": {
+        "auto/coding:free": {
+          "name": "FreeAI Auto/Coding (Free)",
+          "modelID": "auto/coding:free"
+        }
+      }
+    }
+  }
+}
