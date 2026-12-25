@@ -148,8 +148,9 @@ external/licensed input are explicitly still pending rather than faked.
 | 5 Dashboards | Done: train panel with speedometer + journey stops, station panel with explicit arrivals/departures split and ETAs, search + zone/status filters |
 | 6 National intelligence | Done: analytics API + charts UI (delay/zone/category distributions, station traffic, punctuality) |
 | 7 Advanced features | Done: 30-minute replay (recorded simulated archive, reconstructed fallback), alerts with dedup/resolve, mobile layout, zoom-gated 3D station blocks (Phase 9); weather layer framework added in Phase 9 (Open-Meteo, disabled by default — enable with `BR3D_WEATHER_ENABLED=true`) |
-| 8 Testing & deployment | Done: backend pytest suite (temp DB; 13 tests after Phase 9); Dockerfiles fixed (see below) but images not built/verified in the dev sandbox (no Docker there) |
+| 8 Testing & deployment | Done: backend pytest suite (temp DB; 21 tests after Phase 10 incl. geographic-accuracy/performance) + frontend vitest suite; Dockerfiles fixed (see below) but images not built/verified in the dev sandbox (no Docker there) |
 | 9 Map/model upgrades + hardening | Done: map-settings panel (persisted in browser) with layer toggles + Esri/OSM basemap switch, indicative zone-extent hulls, procedural train models, 3D station blocks, weather endpoint/panel (never fabricates data), optional write-API key (`BR3D_WRITE_API_KEY` → `X-API-Key` on alert writes), GitHub Actions CI (`.github/workflows/ci.yml`) |
+| 10 Code-only completion | Done: division filter (API `GET /stations/?division=` + sidebar stations-tab select, 300ms debounced search), continuous camera follow-lock for the selected train, category-specific procedural train models (rajdhani/shatabdi/duronto/express/freight specs via `/routes` category), auto-alert rules (simulator delay ≥30m creates deduped `[AUTO]` alert, auto-resolves below 5m), freshness chart in analytics, deep-link routes (`/train/[number]`, `/station/[code]`, `/zones`, `/historical?train=`), geographic-accuracy + geometry-performance backend tests and vitest frontend tests (frame codec, position merging) |
 
 ## Deployment status
 

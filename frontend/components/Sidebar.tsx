@@ -10,16 +10,20 @@ interface Props {
   trains: TrainListItem[]; stations: StationListItem[];
   alerts: RailAlert[]; analytics: Analytics | null;
   search: string; setSearch: (s: string) => void;
+  /** Debounced copy of `search` used for filtering. */
+  filterQuery: string;
   statusFilter: string; setStatusFilter: (s: string) => void;
   zoneFilter: string; setZoneFilter: (s: string) => void;
   zones: string[];
+  divisionFilter: string; setDivisionFilter: (s: string) => void;
+  divisions: string[];
   selectedTrain: string | null; selectedStation: string | null;
   onSelectTrain: (n: string) => void; onSelectStation: (c: string) => void;
   onResolveAlert: (id: number) => void;
 }
 
 export default function Sidebar(p: Props) {
-  const q = p.search.trim().toLowerCase();
+  const q = p.filterQuery.trim().toLowerCase();
   const trains = p.trains.filter((t) =>
     (!q || t.train_number.includes(q) || t.train_name.toLowerCase().includes(q) ||
       t.origin.toLowerCase().includes(q) || t.destination.toLowerCase().includes(q)) &&
@@ -27,7 +31,8 @@ export default function Sidebar(p: Props) {
     (!p.zoneFilter || t.zone === p.zoneFilter));
   const stations = p.stations.filter((s) =>
     (!q || s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) &&
-    (!p.zoneFilter || s.zone === p.zoneFilter));
+    (!p.zoneFilter || s.zone === p.zoneFilter) &&
+    (!p.divisionFilter || s.division === p.divisionFilter));
 
   return (
     <aside className="sidebar">
@@ -60,6 +65,13 @@ export default function Sidebar(p: Props) {
             {p.zones.map((z) => <option key={z} value={z}>{z}</option>)}
           </select>
         </div>
+        {p.tab === "stations" && (
+          <select className="select-input" value={p.divisionFilter}
+            onChange={(e) => p.setDivisionFilter(e.target.value)}>
+            <option value="">All divisions</option>
+            {p.divisions.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+        )}
       </div>
 
       <div className="side-list">
@@ -129,7 +141,9 @@ export default function Sidebar(p: Props) {
               rows={p.analytics.category_distribution.map((d) => ({ label: d.category, value: d.trains }))} />
             <BarList title="Busiest stations (trains served)"
               rows={p.analytics.station_traffic.map((d) => ({ label: d.code, value: d.trains }))} />
-            <p className="muted">On-time (≤15m): {p.analytics.punctuality.on_time_pct}% · Avg delay: {p.analytics.punctuality.average_delay_minutes}m</p>
+            <BarList title="Data freshness"
+              rows={Object.entries(p.analytics.data_freshness).map(([k, v]) => ({ label: k, value: v }))} />
+            <p className="muted">On-time (≤15m): {p.analytics.punctuality.on_time_pct}% · Avg delay: {p.analytics.punctuality.average_delay_minutes}m · Max: {p.analytics.punctuality.max_delay_minutes}m</p>
           </div>
         )}
       </div>

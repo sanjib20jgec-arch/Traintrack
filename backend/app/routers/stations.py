@@ -23,7 +23,7 @@ def _shift(hhmm: str | None, delay: int) -> str | None:
 
 
 @router.get("/")
-def list_stations(search: str = "", zone: str = "",
+def list_stations(search: str = "", zone: str = "", division: str = "",
                   page: int = Query(1, ge=1),
                   page_size: int = Query(50, ge=1, le=500, alias="pageSize")):
     with db_session() as conn:
@@ -49,6 +49,8 @@ def list_stations(search: str = "", zone: str = "",
         items = [i for i in items if s in i["code"].lower() or s in i["name"].lower()]
     if zone:
         items = [i for i in items if i["zone"] == zone]
+    if division:
+        items = [i for i in items if i["division"] == division]
     total = len(items)
     start = (page - 1) * page_size
     return {"stations": items[start:start + page_size], "total": total,

@@ -94,13 +94,14 @@ def zones(hub: TelemetryHub = Depends(get_hub)):
 def routes():
     with db_session() as conn:
         rows = conn.execute(
-            "SELECT t.train_number, t.train_name, g.geometry_json, g.source"
+            "SELECT t.train_number, t.train_name, t.category, g.geometry_json, g.source"
             " FROM trains t JOIN route_geometry g ON g.train_number = t.train_number"
             " ORDER BY t.train_number"
         ).fetchall()
     return {
         "routes": [
             {"train_number": r["train_number"], "train_name": r["train_name"],
+             "category": r["category"],
              "source": r["source"], "points": json.loads(r["geometry_json"])}
             for r in rows
         ]

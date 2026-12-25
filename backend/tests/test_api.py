@@ -159,6 +159,59 @@ def test_write_auth_when_key_configured(client, monkeypatch):
     monkeypatch.setattr(settings, "write_api_key", "")
 
 
+def test_station_division_filter(client):
+    all_delhi = client.get("/api/v1/stations/", params={"pageSize": 500}).json()
+    div = client.get("/api/v1/stations/", params={"division": "Delhi"}).json()
+    assert div["total"] >= 1
+    assert all(s["division"] == "Delhi" for s in div["stations"])
+    assert div["total"] < all_delhi["total"]
+    combined = client.get(
+        "/api/v1/stations/", params={"division": "Delhi", "zone": "NR"}).json()
+    assert combined["total"] == div["total"]
+
+
+def test_routes_include_category(client):
+    routes = client.get("/api/v1/routes").json()["routes"]
+    assert routes and all(r["category"] for r in routes)
+    assert any(r["category"] == "rajdhani" for r in routes)
+
+
+def test_auto_alert_rules(client):
+    from app.database import db_session
+    from app.ingestion import evaluate_auto_alerts
+    from app.main import hub
+
+    lt = hub.get("12046")
+    assert lt is not None
+    original = lt.delay_minutes
+    try:
+        lt.delay_minutes = 75
+        with db_session() as conn:
+            evaluate_auto_alerts(conn, hub.snapshot())
+            row = conn.execute(
+                "SELECT * FROM alerts WHERE reference_id = '12046'"
+                " AND alert_type = 'auto-delay' AND status = 'active'"
+            ).fetchone()
+            assert row is not None and row["severity"] == "critical"
+            # Dedup: evaluating again creates no second active alert.
+            evaluate_auto_alerts(conn, hub.snapshot())
+            n = conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE reference_id = '12046'"
+                " AND alert_type = 'auto-delay' AND status = 'active'"
+            ).fetchone()[0]
+            assert n == 1
+        lt.delay_minutes = 0
+        with db_session() as conn:
+            evaluate_auto_alerts(conn, hub.snapshot())
+            left = conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE reference_id = '12046'"
+                " AND alert_type = 'auto-delay' AND status = 'active'"
+            ).fetchone()[0]
+            assert left == 0  # auto-resolved when delay clears
+    finally:
+        lt.delay_minutes = original
+
+
 def test_frame_codec_roundtrip():
     from app.simulation import encode_frame
     frame = encode_frame("12951", 72.8282, 18.972, 123.45, 42)

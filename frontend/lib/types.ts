@@ -88,6 +88,7 @@ export interface RailAlert {
 
 export interface RouteGeometry {
   train_number: string; train_name: string;
+  category: string;
   source: string; points: [number, number][];
 }
 

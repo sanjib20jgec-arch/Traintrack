@@ -142,7 +142,8 @@ export default function DetailPanel(p: Props) {
       <aside className="detail-panel"><div className="detail-inner">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start" }}>
           <div><h2>{s.code} — {s.name}</h2>
-            <div className="muted">{s.zone_name} · {s.division} division · {s.platform_count} platforms · {s.type}</div></div>
+            <div className="muted">{s.zone_name} · {s.division} division · {s.platform_count} platforms · {s.type}</div>
+            <div className="muted">Direct link: <a href={`/station/${s.code}`}>/station/{s.code}</a></div></div>
           <button className="small-btn" onClick={p.onClose}>Close</button>
         </div>
         <WeatherBox stationCode={s.code} />
@@ -159,7 +160,8 @@ export default function DetailPanel(p: Props) {
       <aside className="detail-panel"><div className="detail-inner">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start" }}>
           <div><h2>{t.train_number} {t.train_name}</h2>
-            <div className="muted">{t.origin} → {t.destination} · {t.zone} · {t.category} · route: {t.route_source}</div></div>
+            <div className="muted">{t.origin} → {t.destination} · {t.zone} · {t.category} · route: {t.route_source}</div>
+            <div className="muted">Direct link: <a href={`/train/${t.train_number}`}>/train/{t.train_number}</a> · <a href={`/historical?train=${t.train_number}`}>replay</a></div></div>
           <button className="small-btn" onClick={p.onClose}>Close</button>
         </div>
 
