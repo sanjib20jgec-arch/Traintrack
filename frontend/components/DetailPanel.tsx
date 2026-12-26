@@ -1,59 +1,57 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import type { HistoricalSession, LatLng, Overview, StationDetail, TrainDetail, WeatherResponse } from "../lib/types";
+import type { HistoricalSession, LatLng, Overview, StationDetail, StationTrainEntry, TrainDetail, WeatherResponse } from "../lib/types";
+import { useReducedMotion } from "../hooks/useReducedMotion";
+import { useI18n } from "./I18nProvider";
 
 function WeatherBox({ stationCode }: { stationCode: string }) {
+  const { t } = useI18n();
   const [wx, setWx] = useState<WeatherResponse | null>(null);
-  const [err, setErr] = useState("");
+  const [error, setError] = useState(false);
   useEffect(() => {
     let alive = true;
-    setWx(null); setErr("");
+    setWx(null); setError(false);
     api.weather(stationCode)
-      .then((w) => { if (alive) setWx(w); })
-      .catch(() => { if (alive) setErr("Weather service unavailable (provider disabled or unreachable)."); });
+      .then((weather) => { if (alive) setWx(weather); })
+      .catch(() => { if (alive) setError(true); });
     return () => { alive = false; };
   }, [stationCode]);
   return (
-    <div>
-      <h3>Weather</h3>
-      {err && <p className="muted">{err}</p>}
-      {!wx && !err && <p className="muted">Loading weather…</p>}
-      {wx?.status === "unconfigured" && (
-        <p className="muted">Weather layer not configured on the backend
-          (<code>BR3D_WEATHER_ENABLED=true</code> to enable via Open-Meteo).
-          No data shown rather than fabricated data.</p>
-      )}
+    <section aria-labelledby={`weather-heading-${stationCode}`}>
+      <h3 id={`weather-heading-${stationCode}`}>{t("weather")}</h3>
+      {error && <p className="muted" role="status">{t("weatherUnavailable")}</p>}
+      {!wx && !error && <p className="muted">{t("loadingWeather")}</p>}
+      {wx?.status === "unconfigured" && <p className="muted">{t("weatherUnconfigured")}</p>}
       {wx?.status === "ok" && (
         <div className="kv-grid">
-          <div className="kv"><div className="k">Temperature</div><div className="v">{wx.temperature_c ?? "—"}°C</div></div>
-          <div className="kv"><div className="k">Wind</div><div className="v">{wx.wind_kmh ?? "—"} km/h</div></div>
-          <div className="kv"><div className="k">Weather code</div><div className="v">{wx.weather_code ?? "—"}</div></div>
-          <div className="kv"><div className="k">Observed</div><div className="v" style={{ fontSize: 12 }}>{wx.observed_at ?? "—"}</div></div>
+          <div className="kv"><div className="k">{t("temperature")}</div><div className="v">{wx.temperature_c ?? "—"}°C</div></div>
+          <div className="kv"><div className="k">{t("wind")}</div><div className="v">{wx.wind_kmh ?? "—"} km/h</div></div>
+          <div className="kv"><div className="k">{t("weatherCode")}</div><div className="v">{wx.weather_code ?? "—"}</div></div>
+          <div className="kv"><div className="k">{t("observed")}</div><div className="v weather-observed">{wx.observed_at ?? "—"}</div></div>
         </div>
       )}
-      {wx && <p className="muted">Provider: {wx.provider}</p>}
-    </div>
+      {wx && <p className="muted">{t("provider")}: {wx.provider}</p>}
+    </section>
   );
 }
 
 function Speedometer({ speed }: { speed: number }) {
+  const { t } = useI18n();
   const clamped = Math.max(0, Math.min(160, speed));
-  const angle = -120 + (clamped / 160) * 240;
   const cx = 80, cy = 72, r = 58;
   const pt = (deg: number) => {
     const rad = ((deg - 90) * Math.PI) / 180;
     return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
   };
   const [x1, y1] = pt(-120), [x2, y2] = pt(clamped / 160 * 240 - 120);
-  void angle;
   return (
     <div className="gauge-wrap">
-      <svg width="160" height="104" viewBox="0 0 160 104" aria-label={`Speed ${Math.round(speed)} km/h`}>
-        <path d={`M ${pt(-120)[0]} ${pt(-120)[1]} A ${r} ${r} 0 1 1 ${pt(120)[0]} ${pt(120)[1]}`} fill="none" stroke="#1e3a5f" strokeWidth="9" strokeLinecap="round" />
-        <path d={`M ${x1} ${y1} A ${r} ${r} 0 ${clamped > 80 ? 1 : 0} 1 ${x2} ${y2}`} fill="none" stroke="#fb923c" strokeWidth="9" strokeLinecap="round" />
-        <text x="80" y="66" textAnchor="middle" fill="#e2e8f0" fontSize="24" fontWeight="800">{Math.round(speed)}</text>
-        <text x="80" y="84" textAnchor="middle" fill="#8aa3b8" fontSize="11">km/h</text>
+      <svg width="160" height="104" viewBox="0 0 160 104" role="img" aria-label={t("speedAria", { speed: Math.round(speed) })}>
+        <path d={`M ${pt(-120)[0]} ${pt(-120)[1]} A ${r} ${r} 0 1 1 ${pt(120)[0]} ${pt(120)[1]}`} fill="none" stroke="var(--input-bg)" strokeWidth="9" strokeLinecap="round" />
+        <path d={`M ${x1} ${y1} A ${r} ${r} 0 ${clamped > 80 ? 1 : 0} 1 ${x2} ${y2}`} fill="none" stroke="var(--orange)" strokeWidth="9" strokeLinecap="round" />
+        <text x="80" y="66" textAnchor="middle" fill="var(--text)" fontSize="24" fontWeight="800">{Math.round(speed)}</text>
+        <text x="80" y="84" textAnchor="middle" fill="var(--muted)" fontSize="11">km/h</text>
       </svg>
     </div>
   );
@@ -63,6 +61,7 @@ interface Props {
   train: TrainDetail | null;
   station: StationDetail | null;
   overview: Overview | null;
+  loading?: boolean;
   autoPlayReplay?: boolean;
   onClose: () => void;
   onSelectStation: (c: string) => void;
@@ -71,6 +70,8 @@ interface Props {
 }
 
 export default function DetailPanel(p: Props) {
+  const { t, localize, language } = useI18n();
+  const reducedMotion = useReducedMotion();
   const [session, setSession] = useState<HistoricalSession | null>(null);
   const [idx, setIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -83,33 +84,38 @@ export default function DetailPanel(p: Props) {
     p.onReplay(null);
     if (!trainNo) return;
     let alive = true;
-    api.historical(trainNo, 30).then((s) => {
+    api.historical(trainNo, 30).then((history) => {
       if (!alive) return;
-      setSession(s);
-      if (p.autoPlayReplay && s.points.length >= 2) {
+      setSession(history);
+      if (p.autoPlayReplay && !reducedMotion && history.points.length >= 2) {
         setIdx(0);
         setPlaying(true);
       } else {
-        setIdx(Math.max(0, s.points.length - 1));
+        setIdx(Math.max(0, history.points.length - 1));
       }
     }).catch(() => {});
     return () => { alive = false; };
+    // The selected train is the reload boundary; motion preference is handled below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trainNo]);
 
   useEffect(() => {
+    if (reducedMotion) setPlaying(false);
+  }, [reducedMotion]);
+
+  useEffect(() => {
     if (playRef.current) clearInterval(playRef.current);
-    if (!playing || !session || session.points.length < 2) return;
+    if (!playing || reducedMotion || !session || session.points.length < 2) return;
     playRef.current = setInterval(() => {
       setIdx((i) => (i + 1 >= session.points.length ? 0 : i + 1));
     }, 450);
     return () => { if (playRef.current) clearInterval(playRef.current); };
-  }, [playing, session]);
+  }, [playing, session, reducedMotion]);
 
   useEffect(() => {
     if (!p.train || !session || !session.points.length) return;
-    const pt = session.points[Math.min(idx, session.points.length - 1)];
-    if (pt) p.onReplay({ train_number: p.train.train_number, lat: pt.lat, lng: pt.lng });
+    const point = session.points[Math.min(idx, session.points.length - 1)];
+    if (point) p.onReplay({ train_number: p.train.train_number, lat: point.lat, lng: point.lng });
   }, [idx, session, p.train]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const raiseAlert = async () => {
@@ -118,144 +124,148 @@ export default function DetailPanel(p: Props) {
       await api.createAlert({
         reference_type: "train", reference_id: p.train.train_number,
         alert_type: "delay", severity: p.train.delay_minutes >= 30 ? "high" : "medium",
-        title: `${p.train.train_name} delayed by ${Math.max(0, p.train.delay_minutes)} min`,
-        description: "Raised from dashboard (DEMO).",
+        title: t("alertTitle", { train: p.train.train_name, delay: Math.max(0, p.train.delay_minutes) }),
+        description: t("alertDescription"),
       });
-      setAlertMsg("Alert raised (see Alerts tab).");
+      setAlertMsg("alertRaised");
       p.onRaisedAlert();
     } catch {
-      setAlertMsg("Could not raise alert — backend unavailable?");
+      setAlertMsg("alertRaiseError");
     }
   };
 
   if (p.station) {
-    const s = p.station;
-    const col = (title: string, rows: StationDetail["arriving_trains"]) => (
-      <div>
-        <h3>{title}</h3>
-        {rows.length === 0 && <p className="muted">None in the seeded set.</p>}
+    const station = p.station;
+    const col = (titleKey: string, kind: "arrivals" | "departures", rows: StationTrainEntry[]) => (
+      <section aria-labelledby={`station-${kind}-heading`}>
+        <h3 id={`station-${kind}-heading`}>{t(titleKey)}</h3>
+        {rows.length === 0 && <p className="muted">{t("noneSeeded")}</p>}
         <div className="table-like">
-          {rows.map((e) => (
-            <div className="row" key={e.train_number}>
-              <span><b>{e.train_number}</b> {e.train_name}<br />
-                <span className="muted">{e.origin} → {e.destination} · {e.status}{e.eta_minutes != null ? ` · ETA ${e.eta_minutes}m` : ""}</span></span>
-              <span style={{ textAlign: "right" }}>
-                {title === "Arrivals" ? (e.estimated_arrival || "—") : (e.estimated_departure || "—")}
-                <br /><span className={e.delay_minutes >= 30 ? "pill red" : "pill grey"}>+{e.delay_minutes}m</span>
+          {rows.map((entry) => (
+            <div className="row" key={entry.train_number}>
+              <span><b>{entry.train_number}</b> {entry.train_name}<br />
+                <span className="muted">{entry.origin} → {entry.destination} · {localize(entry.status)}{entry.eta_minutes != null ? ` · ${t("eta", { value: entry.eta_minutes })}` : ""}</span></span>
+              <span className="station-time">
+                {kind === "arrivals" ? (entry.estimated_arrival || "—") : (entry.estimated_departure || "—")}
+                <br /><span className={entry.delay_minutes >= 30 ? "pill red" : "pill grey"}>{t("delayValue", { value: entry.delay_minutes })}</span>
               </span>
             </div>
           ))}
         </div>
-      </div>
+      </section>
     );
     return (
-      <aside className="detail-panel"><div className="detail-inner">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start" }}>
-          <div><h2>{s.code} — {s.name}</h2>
-            <div className="muted">{s.zone_name} · {s.division} division · {s.platform_count} platforms · {s.type}</div>
-            <div className="muted">Direct link: <a href={`/station/${s.code}`}>/station/{s.code}</a></div></div>
-          <button className="small-btn" onClick={p.onClose}>Close</button>
+      <aside className="detail-panel" aria-label={`${station.code} — ${station.name}`}>
+        <div className="detail-inner">
+          <div className="detail-heading-row">
+            <div><h2 aria-live="polite">{station.code} — {station.name}</h2>
+              <div className="muted">{t("stationMeta", { zone: station.zone_name, division: station.division, platforms: station.platform_count, type: station.type })}</div>
+              <div className="muted">{t("directLink")}: <a href={`/station/${station.code}`}>/station/{station.code}</a></div></div>
+            <button type="button" className="small-btn" onClick={p.onClose}>{t("close")}</button>
+          </div>
+          <WeatherBox stationCode={station.code} />
+          {col("arrivals", "arrivals", station.arriving_trains)}
+          {col("departures", "departures", station.departing_trains)}
         </div>
-        <WeatherBox stationCode={s.code} />
-        {col("Arrivals", s.arriving_trains)}
-        {col("Departures", s.departing_trains)}
-      </div></aside>
+      </aside>
     );
   }
 
   if (p.train) {
-    const t = p.train;
-    const pt = session?.points[Math.min(idx, Math.max(0, session.points.length - 1))];
+    const train = p.train;
+    const point = session?.points[Math.min(idx, Math.max(0, session.points.length - 1))];
+    const locale = language === "en" ? "en-IN" : language;
     return (
-      <aside className="detail-panel"><div className="detail-inner">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start" }}>
-          <div><h2>{t.train_number} {t.train_name}</h2>
-            <div className="muted">{t.origin} → {t.destination} · {t.zone} · {t.category} · route: {t.route_source}</div>
-            <div className="muted">Direct link: <a href={`/train/${t.train_number}`}>/train/{t.train_number}</a> · <a href={`/historical?train=${t.train_number}`}>replay</a></div></div>
-          <button className="small-btn" onClick={p.onClose}>Close</button>
-        </div>
+      <aside className="detail-panel" aria-label={`${train.train_number} ${train.train_name}`}>
+        <div className="detail-inner">
+          <div className="detail-heading-row">
+            <div><h2 aria-live="polite">{train.train_number} {train.train_name}</h2>
+              <div className="muted">{t("trainMeta", { origin: train.origin, destination: train.destination, zone: train.zone, category: train.category, source: localize(train.route_source) })}</div>
+              <div className="muted">{t("directLink")}: <a href={`/train/${train.train_number}`}>/train/{train.train_number}</a> · <a href={`/historical?train=${train.train_number}`}>{t("replay")}</a></div></div>
+            <button type="button" className="small-btn" onClick={p.onClose}>{t("close")}</button>
+          </div>
 
-        <Speedometer speed={t.speed_kmh} />
-        <div className="kv-grid">
-          <div className="kv"><div className="k">Delay</div><div className="v" style={{ color: t.delay_minutes >= 30 ? "var(--red)" : undefined }}>
-            {t.delay_minutes > 0 ? `+${t.delay_minutes}m` : t.delay_minutes === 0 ? "On time" : `${t.delay_minutes}m early`}</div></div>
-          <div className="kv"><div className="k">Heading</div><div className="v">
-            <span className="compass" style={{ transform: `rotate(${t.heading}deg)`, display: "inline-block" }}>↑</span> {Math.round(t.heading)}°</div></div>
-          <div className="kv"><div className="k">Progress</div><div className="v">{Math.round(t.route_progress * 100)}%</div></div>
-          <div className="kv"><div className="k">Freshness</div><div className="v">{t.data_freshness}</div></div>
-        </div>
-        <div>
-          <div className="muted" style={{ marginBottom: 4 }}>{Math.round(t.progress_km)} / {Math.round(t.total_km)} km</div>
-          <div className="progress-track"><div className="progress-fill" style={{ width: `${t.route_progress * 100}%` }} /></div>
-        </div>
-        <button className="action-btn" onClick={raiseAlert}>Raise delay alert</button>
-        {alertMsg && <p className="muted">{alertMsg}</p>}
+          <Speedometer speed={train.speed_kmh} />
+          <div className="kv-grid">
+            <div className="kv"><div className="k">{t("delay")}</div><div className="v" style={{ color: train.delay_minutes >= 30 ? "var(--red)" : undefined }}>
+              {train.delay_minutes > 0 ? t("delayValue", { value: train.delay_minutes }) : train.delay_minutes === 0 ? t("onTime") : t("earlyValue", { value: Math.abs(train.delay_minutes) })}</div></div>
+            <div className="kv"><div className="k">{t("heading")}</div><div className="v">
+              <span className="compass" style={{ transform: `rotate(${train.heading}deg)` }} aria-hidden="true">↑</span> {Math.round(train.heading)}°</div></div>
+            <div className="kv"><div className="k">{t("progress")}</div><div className="v">{Math.round(train.route_progress * 100)}%</div></div>
+            <div className="kv"><div className="k">{t("freshness")}</div><div className="v">{localize(train.data_freshness)}</div></div>
+          </div>
+          <div>
+            <div className="muted" style={{ marginBottom: 4 }}>{Math.round(train.progress_km)} / {Math.round(train.total_km)} km</div>
+            <div className="progress-track" role="progressbar" aria-label={t("progress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(train.route_progress * 100)}><div className="progress-fill" style={{ width: `${train.route_progress * 100}%` }} /></div>
+          </div>
+          <button type="button" className="action-btn" onClick={raiseAlert}>{t("raiseAlert")}</button>
+          {alertMsg && <p className="muted" role="status">{t(alertMsg)}</p>}
 
-        <div>
-          <h3>Historical replay (30 min · {session ? session.basis : "loading…"})</h3>
-          {session?.basis === "unavailable" ? (
-            <p className="muted">No recorded observations cover this timestamp. Choose a later time or enable the authorized feed; no position is fabricated.</p>
-          ) : session && session.points.length > 0 ? (
-            <>
-              <input type="range" min={0} max={session.points.length - 1} value={idx}
-                onChange={(e) => { setPlaying(false); setIdx(Number(e.target.value)); }} />
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <button className="small-btn" onClick={() => setPlaying((v) => !v)}>{playing ? "Pause" : "Play"}</button>
-                <span className="muted">{pt ? new Date(pt.timestamp).toLocaleTimeString() : ""}{pt ? ` · delay ${pt.delay_minutes ?? "—"}m` : ""}</span>
+          <section aria-labelledby="historical-replay-heading">
+            <h3 id="historical-replay-heading">{t("historicalReplay")} · {session ? localize(session.basis) : t("loading")}</h3>
+            {session?.basis === "unavailable" ? (
+              <p className="muted">{t("replayUnavailable")}</p>
+            ) : session && session.points.length > 0 ? (
+              <>
+                <input type="range" min={0} max={session.points.length - 1} value={idx} aria-label={t("replayTimeline")}
+                  onChange={(e) => { setPlaying(false); setIdx(Number(e.target.value)); }} />
+                <div className="replay-controls">
+                  <button type="button" className="small-btn" onClick={() => setPlaying((value) => !value)}>{playing ? t("pause") : t("play")}</button>
+                  <span className="muted">{point ? t("replayPoint", { time: new Date(point.timestamp).toLocaleTimeString(locale), delay: point.delay_minutes ?? "—" }) : ""}</span>
+                </div>
+                <p className="muted">{t("replayScrubMap")}</p>
+                {session.basis === "recorded" && session.complete === false && (
+                  <p className="muted">{t("recordedPoints", { count: session.recorded_count ?? session.points.length })}</p>
+                )}
+              </>
+            ) : <p className="muted">{t("loadingReplay")}</p>}
+          </section>
+
+          <section aria-labelledby="journey-stops-heading">
+            <h3 id="journey-stops-heading">{t("journeyStops")}</h3>
+            {train.stops.map((stop) => (
+              <div key={stop.sequence} className={`stop-row ${stop.status}`}>
+                <span className="stop-dot" aria-hidden="true" />
+                <button type="button" onClick={() => p.onSelectStation(stop.station_code)} className="stop-button">
+                  <b>{stop.station_code}</b> {stop.station_name}
+                  <div className="muted">#{stop.sequence} · {Math.round(stop.distance_km)} km · {t("scheduled", { value: stop.scheduled_arrival || stop.scheduled_departure || "—" })}
+                    {stop.estimated_arrival ? ` · ${t("estimated", { value: stop.estimated_arrival })}` : ""}
+                    {stop.eta_minutes != null && stop.status !== "completed" ? ` · ${t("eta", { value: stop.eta_minutes })}` : ""}
+                    {stop.predicted_eta_minutes != null && stop.status !== "completed" ? ` · ${t("predicted")} ${stop.predicted_eta_minutes}m (${localize(stop.eta_confidence ?? "unknown")})` : ""}</div>
+                </button>
+                <span className="pill grey">{localize(stop.status)}</span>
               </div>
-              <p className="muted">Scrubbing moves this train's marker on the globe.</p>
-              {session.basis === "recorded" && session.complete === false && (
-                <p className="muted">Only {session.recorded_count ?? session.points.length} recorded point(s) are available; no missing history was invented.</p>
-              )}
-            </>
-          ) : <p className="muted">Loading replay points…</p>}
+            ))}
+          </section>
         </div>
-
-        <div>
-          <h3>Journey stops</h3>
-          {t.stops.map((s) => (
-            <div key={s.sequence} className={`stop-row ${s.status}`}>
-              <span className="stop-dot" />
-              <button onClick={() => p.onSelectStation(s.station_code)}
-                style={{ background: "none", border: 0, color: "inherit", textAlign: "left", padding: 0, flex: 1 }}>
-                <b>{s.station_code}</b> {s.station_name}
-                <div className="muted">#{s.sequence} · {Math.round(s.distance_km)} km · sched {s.scheduled_arrival || s.scheduled_departure || "—"}
-                  {s.estimated_arrival ? ` · est ${s.estimated_arrival}` : ""}
-                  {s.eta_minutes != null && s.status !== "completed" ? ` · ETA ${s.eta_minutes}m` : ""}
-                  {s.predicted_eta_minutes != null && s.status !== "completed" ? ` · predicted ${s.predicted_eta_minutes}m (${s.eta_confidence ?? "estimate"})` : ""}</div>
-              </button>
-              <span className="pill grey">{s.status}</span>
-            </div>
-          ))}
-        </div>
-      </div></aside>
+      </aside>
     );
   }
 
-  const ov = p.overview;
+  const overview = p.overview;
   return (
-    <aside className="detail-panel"><div className="detail-inner">
-      <h2>National overview</h2>
-      <p className="muted">Select a train or station to inspect it. Orange markers on the globe are DEMO-simulated positions along schematic routes (straight lines between stops until OSM geometry is imported).</p>
-      {ov ? (
+    <aside className="detail-panel" aria-label={t("nationalOverview")}><div className="detail-inner">
+      <h2>{t("nationalOverview")}</h2>
+      <p className="muted">{t("selectPrompt")}</p>
+      {overview ? (
         <>
           <div className="kv-grid">
-            <div className="kv"><div className="k">Trains tracked</div><div className="v">{ov.total_trains}</div></div>
-            <div className="kv"><div className="k">Running / delayed</div><div className="v">{ov.running_trains} / {ov.delayed_trains}</div></div>
-            <div className="kv"><div className="k">On-time (≤15m)</div><div className="v">{ov.on_time_pct}%</div></div>
-            <div className="kv"><div className="k">Avg delay</div><div className="v">{ov.average_delay_minutes}m</div></div>
-            <div className="kv"><div className="k">Stations</div><div className="v">{ov.total_stations}</div></div>
-            <div className="kv"><div className="k">Zones / divisions</div><div className="v">{ov.total_zones} / {ov.total_divisions}</div></div>
+            <div className="kv"><div className="k">{t("trainsTracked")}</div><div className="v">{overview.total_trains}</div></div>
+            <div className="kv"><div className="k">{t("runningDelayed")}</div><div className="v">{overview.running_trains} / {overview.delayed_trains}</div></div>
+            <div className="kv"><div className="k">{t("onTime15")}</div><div className="v">{overview.on_time_pct}%</div></div>
+            <div className="kv"><div className="k">{t("avgDelay")}</div><div className="v">{overview.average_delay_minutes}m</div></div>
+            <div className="kv"><div className="k">{t("stations")}</div><div className="v">{overview.total_stations}</div></div>
+            <div className="kv"><div className="k">{t("zonesDivisions")}</div><div className="v">{overview.total_zones} / {overview.total_divisions}</div></div>
           </div>
-          <h3>Zone breakdown</h3>
+          <h3>{t("zoneBreakdown")}</h3>
           <div className="table-like">
-            {ov.zone_breakdown.map((z) => (
-              <div className="row" key={z.code}><span><b>{z.code}</b> · {z.trains} trains</span>
-                <span className="muted">avg +{z.avg_delay_minutes}m</span></div>
+            {overview.zone_breakdown.map((zone) => (
+              <div className="row" key={zone.code}><span><b>{zone.code}</b> · {t("zoneTrainCount", { count: zone.trains })}</span>
+                <span className="muted">{t("avgDelayValue", { value: zone.avg_delay_minutes })}</span></div>
             ))}
           </div>
         </>
-      ) : <p className="muted">Waiting for backend… start it on port 8000 (see README).</p>}
+      ) : p.loading ? <p className="muted" role="status">{t("loading")}</p> : <p className="muted">{t("waitingBackendStart")}</p>}
     </div></aside>
   );
 }

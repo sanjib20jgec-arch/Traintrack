@@ -10,7 +10,6 @@ import math
 import sqlite3
 from typing import Any
 
-
 DEFAULT_RULES: dict[str, float] = {
     "delay_warning_min": 30.0,
     "delay_critical_min": 60.0,

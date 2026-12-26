@@ -93,6 +93,24 @@ CREATE INDEX IF NOT EXISTS idx_train_stops_station
     ON train_stops(station_code);
 CREATE INDEX IF NOT EXISTS idx_stations_name_lower
     ON stations(LOWER(name));
+CREATE INDEX IF NOT EXISTS idx_stations_zone
+    ON stations(zone_id);
+CREATE INDEX IF NOT EXISTS idx_stations_division
+    ON stations(division_id);
+CREATE INDEX IF NOT EXISTS idx_stations_name
+    ON stations(name);
+CREATE INDEX IF NOT EXISTS idx_train_stops_station_train
+    ON train_stops(station_code, train_number);
+CREATE INDEX IF NOT EXISTS idx_trains_zone
+    ON trains(zone_code);
+CREATE INDEX IF NOT EXISTS idx_trains_category
+    ON trains(category);
+CREATE INDEX IF NOT EXISTS idx_trains_origin
+    ON trains(origin_station_code);
+CREATE INDEX IF NOT EXISTS idx_trains_destination
+    ON trains(destination_station_code);
+CREATE INDEX IF NOT EXISTS idx_observations_time
+    ON observations(observed_at);
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reference_type TEXT NOT NULL,
@@ -105,6 +123,10 @@ CREATE TABLE IF NOT EXISTS alerts (
     created_at TEXT DEFAULT (datetime('now')),
     resolved_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_alerts_status_created
+    ON alerts(status, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_alerts_reference_status
+    ON alerts(reference_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_dedup
     ON alerts(reference_type, reference_id, alert_type) WHERE status = 'active';
 CREATE TABLE IF NOT EXISTS alert_rules (
@@ -127,6 +149,8 @@ _MIGRATIONS: list[str] = [
     "ALTER TABLE train_stops ADD COLUMN route_km REAL DEFAULT 0",
     "ALTER TABLE observations ADD COLUMN sim_run_id TEXT",
     "CREATE INDEX IF NOT EXISTS idx_observations_run ON observations(sim_run_id, observed_at)",
+    "CREATE INDEX IF NOT EXISTS idx_observations_run_train_time"
+    " ON observations(train_number, sim_run_id, observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_stations_name_lower ON stations(LOWER(name))",
     "CREATE TABLE IF NOT EXISTS hub_state ("
     " train_number TEXT PRIMARY KEY, progress_km REAL NOT NULL,"
@@ -136,6 +160,8 @@ _MIGRATIONS: list[str] = [
     " updated_at TEXT NOT NULL DEFAULT (datetime('now')))",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_dedup ON "
     "alerts(reference_type, reference_id, alert_type) WHERE status = 'active'",
+    "CREATE INDEX IF NOT EXISTS idx_alerts_retention ON alerts("
+    "status, datetime(COALESCE(resolved_at, created_at)))",
 ]
 
 
@@ -176,6 +202,18 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
+def reference_revision(conn: sqlite3.Connection) -> int:
+    """Persistent revision used to invalidate reference-data caches."""
+    return int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+
+def bump_reference_revision(conn: sqlite3.Connection) -> int:
+    """Advance the revision; the caller commits it with reference-data changes."""
+    revision = reference_revision(conn) + 1
+    conn.execute(f"PRAGMA user_version = {revision}")
+    return revision
+
+
 def connect(db_path: Path | None = None) -> sqlite3.Connection:
     path = Path(db_path or settings.db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -213,5 +251,6 @@ def seed_if_empty(conn: sqlite3.Connection) -> bool:
     from .seed_data import seed_all
 
     seed_all(conn)
+    bump_reference_revision(conn)
     conn.commit()
     return True

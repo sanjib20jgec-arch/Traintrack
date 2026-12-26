@@ -44,6 +44,10 @@ sys.path.insert(0, str(BACKEND))
 
 SNAPSHOT = "2026.12.15"
 
+from app.database import bump_reference_revision
+from app.simulation import is_wire_compatible_train_number
+from app.tracks import is_valid_coordinate
+
 FEED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS feed_trains (
     train_number TEXT PRIMARY KEY,
@@ -58,13 +62,35 @@ CREATE TABLE IF NOT EXISTS feed_trains (
     arrival_time TEXT,
     stop_count INTEGER,
     total_distance_km REAL,
-    operating_days TEXT
+    operating_days TEXT,
+    wire_compatible INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS feed_meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
 """
+
+
+def ensure_feed_schema(conn: sqlite3.Connection) -> None:
+    """Create or migrate the reference table without discarding old rows."""
+    conn.executescript(FEED_SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(feed_trains)")}
+    if "wire_compatible" not in columns:
+        conn.execute(
+            "ALTER TABLE feed_trains ADD COLUMN wire_compatible INTEGER NOT NULL DEFAULT 1"
+        )
+        # SQLite's default cannot know whether a legacy non-numeric ID fits
+        # the binary wire format. Backfill existing rows instead of trusting
+        # that default; the next import will refresh the whole catalogue.
+        conn.executemany(
+            "UPDATE feed_trains SET wire_compatible = ? WHERE train_number = ?",
+            [
+                (int(is_wire_compatible_train_number(row[0])), row[0])
+                for row in conn.execute("SELECT train_number FROM feed_trains").fetchall()
+            ],
+        )
+
 
 TYPE_MAP = {
     "MAINLINE_STATION": "major",
@@ -138,7 +164,7 @@ def import_stations(
     conn: sqlite3.Connection, stations_csv: Path, zones: dict[str, int],
     divisions: dict[tuple[str, str], int],
 ) -> dict:
-    total = imported = skipped_no_coords = 0
+    total = imported = skipped_no_coords = skipped_invalid_coords = 0
     rows = []
     with open(stations_csv, encoding="utf-8", errors="replace", newline="") as f:
         for r in csv.DictReader(f):
@@ -150,8 +176,13 @@ def import_stations(
                 continue
             try:
                 lat, lng = float(lat_s), float(lng_s)
-            except ValueError:
-                skipped_no_coords += 1
+            except (TypeError, ValueError, OverflowError):
+                skipped_invalid_coords += 1
+                continue
+            if not is_valid_coordinate((lat, lng)):
+                # NaN, infinity, and coordinates outside the railway bbox are
+                # not silently converted into a plausible station position.
+                skipped_invalid_coords += 1
                 continue
             zcode = norm_zone(r.get("railway_zone"))
             dcode = (r.get("railway_division") or "").strip()
@@ -170,7 +201,12 @@ def import_stations(
         " type = excluded.type",
         rows,
     )
-    return {"total": total, "imported": imported, "skipped_no_coords": skipped_no_coords}
+    summary = {"total": total, "imported": imported, "skipped_no_coords": skipped_no_coords}
+    if skipped_invalid_coords:
+        # Keep the original summary shape for consumers when no invalid rows
+        # were encountered, while making data-quality failures explicit.
+        summary["skipped_invalid_coords"] = skipped_invalid_coords
+    return summary
 
 
 def import_trains(conn: sqlite3.Connection, trains_csv: Path) -> dict:
@@ -181,28 +217,36 @@ def import_trains(conn: sqlite3.Connection, trains_csv: Path) -> dict:
             def _int(v):
                 try:
                     return int(float(v))
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     return None
 
             def _float(v):
                 try:
                     return float(v)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     return None
 
+            number = (r.get("train_number") or "").strip()
+            wire_compatible = is_wire_compatible_train_number(number)
             rows.append((
-                (r.get("train_number") or "").strip(), r.get("train_name"),
+                number, r.get("train_name"),
                 r.get("train_type"), r.get("service_type"), r.get("train_status"),
                 r.get("origin_station"), r.get("destination_station"),
                 norm_zone(r.get("railway_zone")) or None,
                 r.get("departure_time"), r.get("arrival_time"),
                 _int(r.get("stop_count")), _float(r.get("total_distance_km")),
-                r.get("operating_days"),
+                r.get("operating_days"), int(wire_compatible),
             ))
     rows = [r for r in rows if r[0]]
     conn.executemany(
-        "INSERT INTO feed_trains VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
-    return {"imported": len(rows)}
+        "INSERT INTO feed_trains (train_number, train_name, train_type, service_type,"
+        " train_status, origin_station, destination_station, railway_zone, departure_time,"
+        " arrival_time, stop_count, total_distance_km, operating_days, wire_compatible)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    return {
+        "imported": len(rows),
+        "wire_incompatible": sum(1 for row in rows if not row[-1]),
+    }
 
 
 def import_dataset(
@@ -212,7 +256,7 @@ def import_dataset(
     zones_json: Path | None = None,
     divisions_json: Path | None = None,
 ) -> dict:
-    conn.executescript(FEED_SCHEMA)
+    ensure_feed_schema(conn)
     zones = ensure_zones(conn, zones_json)
     divisions = ensure_divisions(conn, divisions_json, zones)
     stations_summary = import_stations(conn, stations_csv, zones, divisions)
@@ -232,14 +276,17 @@ def import_dataset(
             official_division_ids,
         )
     trains_summary = import_trains(conn, trains_csv)
-    geocoded = len(list(conn.execute(
-        "SELECT 1 FROM stations WHERE latitude BETWEEN 6 AND 38 AND longitude BETWEEN 68 AND 98")))
+    geocoded = conn.execute(
+        "SELECT COUNT(*) FROM stations WHERE latitude BETWEEN 6 AND 36"
+        " AND longitude BETWEEN 68 AND 98"
+    ).fetchone()[0]
     from datetime import datetime, timezone
 
     meta = {
         "snapshot": SNAPSHOT,
         "railgrid_station_codes": str(stations_summary["total"]),
         "railgrid_geocoded": str(stations_summary["imported"]),
+        "wire_incompatible_train_numbers": str(trains_summary["wire_incompatible"]),
         "source_repo": "134shubhamyadav/railgrid-india",
         "imported_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -248,6 +295,7 @@ def import_dataset(
         " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         list(meta.items()),
     )
+    bump_reference_revision(conn)
     conn.commit()
     return {
         "snapshot": SNAPSHOT,

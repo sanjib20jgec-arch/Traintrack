@@ -1,5 +1,4 @@
-# node_modules/.next are recreated inside the image; public/cesium is copied
-# from node_modules by the prebuild step.
+# Recreated inside image builds; never send local dependencies or generated state.
 node_modules
 .next
 public/cesium
@@ -7,3 +6,6 @@ public/cesium
 .env
 .env.*
 *.tsbuildinfo
+*.db
+*.db-wal
+*.db-shm

@@ -2,7 +2,8 @@
 
 Roles: viewer < operator < admin.
 When none of BR3D_WRITE_API_KEY, BR3D_ADMIN_API_KEY, or BR3D_JWT_SECRET are
-configured, the app runs in open DEMO/dev mode (resolved role = 'admin').
+configured, development runs in open DEMO mode (resolved role = 'admin');
+production remains fail-closed and resolves anonymous callers as viewers.
 """
 from __future__ import annotations
 
@@ -71,7 +72,8 @@ def verify_jwt(token: str, secret: str) -> dict | None:
 
 
 def auth_is_enforced() -> bool:
-    return bool(settings.write_api_key or settings.admin_api_key or settings.jwt_secret)
+    # Production is fail-closed even when no credentials have been configured.
+    return settings.writes_require_auth
 
 
 def resolve_principal(request: Request) -> dict:

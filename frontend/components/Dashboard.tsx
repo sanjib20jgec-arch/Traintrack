@@ -1,14 +1,16 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Sidebar, { type Tab } from "./Sidebar";
 import DetailPanel from "./DetailPanel";
+import AccessiblePanel from "./AccessiblePanel";
 import { useRailData } from "../hooks/useRailData";
 import { useTelemetry } from "../hooks/useTelemetry";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import { api } from "../lib/api";
 import { mergeHeadings, mergePositions } from "../lib/positions";
 import type { LatLng, StationDetail, TrainDetail } from "../lib/types";
+import type { TranslationValues } from "../lib/i18nTypes";
 import type { MapSettings } from "./map/IndiaVectorMap";
 import { useI18n } from "./I18nProvider";
 import AccessibleRailIndex from "./AccessibleRailIndex";
@@ -24,7 +26,10 @@ const DEFAULT_SETTINGS: MapSettings = {
   heatmaps: false,
   followSelected: false,
 };
+// Keep the original key so existing operators do not lose their saved layers.
 const SETTINGS_KEY = "br3d-map-settings";
+
+type Notice = { key: string; values?: TranslationValues } | null;
 
 function loadSettings(): MapSettings {
   try {
@@ -72,7 +77,8 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [rules, setRules] = useState<Record<string, number>>({});
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<Notice>(null);
+  const selectionReturnRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => { setSettings(loadSettings()); }, []);
   useEffect(() => {
@@ -125,31 +131,45 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
 
   useEffect(() => {
     if (!rulesOpen) return;
-    api.rules().then((r) => setRules(r.rules)).catch(() => setNotice("Could not load alert rules."));
+    api.rules().then((r) => setRules(r.rules)).catch(() => setNotice({ key: "rulesLoadError" }));
   }, [rulesOpen]);
 
+  const rememberSelectionFocus = useCallback(() => {
+    if (typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !active.closest(".detail-panel")) selectionReturnRef.current = active;
+  }, []);
+
   const selectTrain = useCallback((n: string) => {
+    rememberSelectionFocus();
     setSelectedTrain(n); setSelectedStation(null); setStationDetail(null);
     setFocusSignal((s) => s + 1);
     writeSelection(n, null);
-  }, [writeSelection]);
+  }, [rememberSelectionFocus, writeSelection]);
   const selectStation = useCallback((c: string) => {
+    rememberSelectionFocus();
     setSelectedStation(c); setSelectedTrain(null); setTrainDetail(null); setReplayPosition(null);
     setFocusSignal((s) => s + 1);
     writeSelection(null, c);
-  }, [writeSelection]);
+  }, [rememberSelectionFocus, writeSelection]);
   const closeDetail = useCallback(() => {
     setSelectedTrain(null); setSelectedStation(null);
     setTrainDetail(null); setStationDetail(null); setReplayPosition(null);
     writeSelection(null, null);
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        if (selectionReturnRef.current?.isConnected) selectionReturnRef.current.focus();
+        selectionReturnRef.current = null;
+      });
+    }
   }, [writeSelection]);
 
   const shareView = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
-      setNotice("Share link copied.");
+      setNotice({ key: "shareLinkCopied" });
     } catch {
-      setNotice("Copy the URL from your browser to share this view.");
+      setNotice({ key: "copyLink" });
     }
   };
 
@@ -181,21 +201,37 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
     : trainDetail;
 
   const ov = data.overview;
-  const layer = (k: keyof MapSettings, label: string, hint?: string) => (
+  const layer = (k: keyof MapSettings, labelKey: string, hintKey?: string) => (
     <label className="layer-row">
-      <input type="checkbox" checked={Boolean(settings[k])} onChange={() => toggle(k)} />
-      <span>{label}{hint && <span className="muted"> — {hint}</span>}</span>
+      <input type="checkbox" data-autofocus={k === "routes" ? true : undefined} checked={Boolean(settings[k])} onChange={() => toggle(k)} />
+      <span>{t(labelKey)}{hintKey && <span className="muted"> — {t(hintKey)}</span>}</span>
     </label>
   );
+  const toggleSettings = () => {
+    setRulesOpen(false);
+    setSettingsOpen((value) => !value);
+  };
+  const toggleRules = () => {
+    setSettingsOpen(false);
+    setRulesOpen((value) => !value);
+  };
+  const locale = language === "en" ? "en-IN" : language;
+  const number = (value: number) => value.toLocaleString(locale);
+  const ruleFields: [string, string][] = [
+    ["delay_warning_min", "delayWarningMin"],
+    ["delay_critical_min", "delayCriticalMin"],
+    ["deviation_km", "deviationKm"],
+    ["data_gap_seconds", "dataGapSeconds"],
+  ];
 
   return (
     <div className="app-shell">
       <header className="topbar">
-        <h1>🛤 {t("appTitle")}</h1>
+        <h1><span aria-hidden="true">🛤 </span>{t("appTitle")}</h1>
         <span className="demo-badge">{t("demoBadge")}</span>
         <span className="sub">{t("subtitle")}</span>
         <button type="button" className="small-btn" onClick={shareView}>{t("shareView")}</button>
-        <button type="button" className="small-btn" onClick={() => setRulesOpen((v) => !v)}>{t("alertRules")}</button>
+        <button type="button" className="small-btn" onClick={toggleRules} aria-expanded={rulesOpen} aria-controls="alert-rules-panel" aria-haspopup="dialog">{t("alertRules")}</button>
         <a className="small-btn" href={api.exportUrl("csv")} download>{t("exportCsv")}</a>
         <label className="topbar-select"><span className="sr-only">{t("language")}</span>
           <select aria-label={t("language")} value={language} onChange={(e) => setLanguage(e.target.value as typeof language)}>
@@ -208,22 +244,22 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
           </select>
         </label>
         <span className="spacer" />
-        <span className="stat-chip">
-          <span className={`conn-dot${data.connected ? " on" : ""}`} /> REST{" "}
-          <span className={`conn-dot${telemetry.connected ? " on" : ""}`} /> WS
+        <span className="stat-chip connection-chip" aria-label={t("connectionStatus", { rest: t(data.connected ? "connected" : "offline"), ws: t(telemetry.connected ? "connected" : "offline") })}>
+          <span className={`conn-dot${data.connected ? " on" : ""}`} aria-hidden="true" /> REST{" "}
+          <span className={`conn-dot${telemetry.connected ? " on" : ""}`} aria-hidden="true" /> WS
         </span>
-        {ov && <span className="stat-chip"><b>{ov.total_trains}</b> trains · <b>{ov.on_time_pct}%</b> on-time · avg <b>{ov.average_delay_minutes}m</b></span>}
+        {ov && <span className="stat-chip">{t("overviewStats", { total: number(ov.total_trains), onTime: ov.on_time_pct, average: ov.average_delay_minutes })}</span>}
         {data.feedStats?.available && (
-          <span className="stat-chip" title={`Verified real network — RailGrid India snapshot ${data.feedStats.snapshot}. Reference/timetable data; live positions shown are the DEMO simulator fleet only.`}>
-            Real network: <b>{data.feedStats.train_services.toLocaleString()}</b> services · <b>{data.feedStats.railgrid_station_codes.toLocaleString()}</b> stations
+          <span className="stat-chip" title={t("realNetworkTitle", { snapshot: data.feedStats.snapshot })}>
+            {t("realNetwork", { services: number(data.feedStats.train_services), stations: number(data.feedStats.railgrid_station_codes) })}
           </span>
         )}
         {data.failed.length > 0 && (
-          <span className="stat-chip warn" title={`REST sources failing: ${data.failed.join(", ")}`}>
-            ⚠ {data.failed.length} source{data.failed.length > 1 ? "s" : ""} failing
+          <span className="stat-chip warn" title={t("sourceFailureTitle", { sources: data.failed.join(", ") })}>
+            ⚠ {t("sourceFailure", { count: data.failed.length, s: data.failed.length > 1 ? "s" : "" })}
           </span>
         )}
-        <span className="stat-chip">{data.lastUpdated ? data.lastUpdated.toLocaleTimeString() : "…"}</span>
+        <span className="stat-chip">{data.lastUpdated ? data.lastUpdated.toLocaleTimeString(locale) : "…"}</span>
       </header>
 
       <div aria-live="polite" className="status-banners">
@@ -232,7 +268,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
             {t("staleStream")}
           </div>
         )}
-        {!data.connected && !data.lastUpdated && (
+        {!data.loading && !data.connected && !data.lastUpdated && (
           <div className="status-banner error" role="alert">
             {t("telemetryUnavailable")}
             <button type="button" className="small-btn" onClick={data.refreshAll}>{t("retry")}</button>
@@ -244,7 +280,13 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
             <button type="button" className="small-btn" onClick={data.refreshAll}>{t("retryAll")}</button>
           </div>
         )}
-        {notice && <div className="status-banner" role="status">{notice}<button type="button" className="small-btn" onClick={() => setNotice("")}>{t("dismiss")}</button></div>}
+        {data.error && data.lastUpdated && (
+          <div className="status-banner error" role="alert">
+            {t("error")}
+            <button type="button" className="small-btn" onClick={data.refreshAll}>{t("retry")}</button>
+          </div>
+        )}
+        {notice && <div className="status-banner" role="status">{t(notice.key, notice.values)}<button type="button" className="small-btn" onClick={() => setNotice(null)}>{t("dismiss")}</button></div>}
       </div>
 
       <div className="main-row">
@@ -253,6 +295,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
           trains={data.trains} stations={data.stations} alerts={data.alerts}
           analytics={data.analytics}
           streamStale={telemetry.stale || !telemetry.connected}
+          loading={data.loading}
           search={search} setSearch={setSearch} filterQuery={debouncedSearch}
           statusFilter={statusFilter} setStatusFilter={setStatusFilter}
           zoneFilter={zoneFilter} setZoneFilter={setZoneFilter}
@@ -264,7 +307,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
           onResolveAlert={(id) => { api.resolveAlert(id).then(() => data.refresh()).catch(() => {}); }}
         />
 
-        <main className="map-wrap">
+        <main className="map-wrap" aria-label={t("mapRegion")} aria-busy={data.loading}>
           <IndiaVectorMap
             routes={data.routes} stations={data.stations} zones={data.zones} analytics={data.analytics}
             positions={positions} headings={headings} delays={delays}
@@ -274,36 +317,32 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
             settings={settings}
             onSelectTrain={selectTrain} onSelectStation={selectStation}
           />
-          <button className="map-settings-btn" onClick={() => setSettingsOpen((v) => !v)}>
-            ⚙ Map settings
+          <button type="button" className="map-settings-btn" onClick={toggleSettings} aria-expanded={settingsOpen} aria-controls="map-settings-panel" aria-haspopup="dialog">
+            <span aria-hidden="true">⚙ </span>{t("mapSettings")}
           </button>
           {settingsOpen && (
-            <div className="map-settings-panel">
-              <h3>Map layers</h3>
-              {layer("routes", "Routes")}
-              {layer("stations", "Stations")}
-              {layer("labels", "Train labels")}
-              {layer("boundary", "India boundary")}
-              {layer("zoneExtents", "Zone extents", "indicative station hulls, not official boundaries")}
-              {layer("heatmaps", "Delay heatmap", "live DEMO zone delay + recorded bottlenecks")}
-              {layer("followSelected", "Camera follow", "track the selected train continuously")}
-              <p className="muted">Settings saved in this browser.</p>
-            </div>
+            <AccessiblePanel id="map-settings-panel" label={t("mapLayers")} onClose={() => setSettingsOpen(false)}>
+              <h3>{t("mapLayers")}</h3>
+              {layer("routes", "routes")}
+              {layer("stations", "stationLayer")}
+              {layer("labels", "labels")}
+              {layer("boundary", "boundary")}
+              {layer("zoneExtents", "zoneExtents", "zoneExtentsHint")}
+              {layer("heatmaps", "heatmaps", "heatmapHint")}
+              {layer("followSelected", "cameraFollow", "cameraFollowHint")}
+              <p className="muted">{t("settingsSaved")}</p>
+            </AccessiblePanel>
           )}
           {rulesOpen && (
-            <div className="map-settings-panel rules-panel" aria-label="Configurable alert rules">
-              <h3>Alert rules · DEMO thresholds</h3>
-              <p className="muted">Saved on the backend; invalid values are rejected.</p>
-              {[
-                ["delay_warning_min", "Delay warning (min)"],
-                ["delay_critical_min", "Delay critical (min)"],
-                ["deviation_km", "Route deviation (km)"],
-                ["data_gap_seconds", "Telemetry gap (sec)"],
-              ].map(([key, label]) => (
+            <AccessiblePanel id="alert-rules-panel" className="rules-panel" label={t("configurableAlertRules")} onClose={() => setRulesOpen(false)}>
+              <h3>{t("alertRulesDemo")}</h3>
+              <p className="muted">{t("rulesBackendNote")}</p>
+              {ruleFields.map(([key, labelKey]) => (
                 <label className="rule-row" key={key}>
-                  <span>{label}</span>
+                  <span>{t(labelKey)}</span>
                   <input
-                    type="number" min="0" step="any" value={rules[key] ?? ""}
+                    type="number" min="0" step="any" value={rules[key] ?? ""} aria-label={t(labelKey)}
+                    data-autofocus={key === "delay_warning_min" ? true : undefined}
                     onChange={(e) => setRules((r) => ({ ...r, [key]: Number(e.target.value) }))}
                   />
                 </label>
@@ -312,20 +351,20 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
                 type="button" className="action-btn secondary"
                 onClick={async () => {
                   try {
-                    const keys = ["delay_warning_min", "delay_critical_min", "deviation_km", "data_gap_seconds"];
+                    const keys = ruleFields.map(([key]) => key);
                     const updated = await Promise.all(keys.map((key) => api.updateRule(key, rules[key])));
                     setRules(updated[updated.length - 1].rules);
-                    setNotice("Alert rules saved.");
-                  } catch { setNotice("Could not save rules — check values and permissions."); }
+                    setNotice({ key: "rulesSaved" });
+                  } catch { setNotice({ key: "rulesSaveError" }); }
                 }}
-              >Save rules</button>
-              <a className="small-btn" href={api.exportUrl("json")} download>Export JSON report</a>
-            </div>
+              >{t("saveRules")}</button>
+              <a className="small-btn" href={api.exportUrl("json")} download>{t("exportJsonReport")}</a>
+            </AccessiblePanel>
           )}
         </main>
 
         <DetailPanel
-          train={shownTrain} station={stationDetail} overview={ov}
+          train={shownTrain} station={stationDetail} overview={ov} loading={data.loading}
           autoPlayReplay={Boolean(initialAutoPlayReplay && selectedTrain === initialTrain)}
           onClose={closeDetail} onSelectStation={selectStation}
           onReplay={setReplayPosition} onRaisedAlert={data.refresh}
@@ -333,25 +372,26 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
       </div>
 
       <AccessibleRailIndex
+        loading={data.loading}
         trains={data.trains} stations={data.stations}
         onSelectTrain={selectTrain} onSelectStation={selectStation}
       />
 
       <footer className="bottombar">
-        <span><b>{ov?.total_trains ?? "—"}</b> trains</span>
-        <span><b>{ov?.running_trains ?? "—"}</b> running</span>
-        <span><b>{ov?.delayed_trains ?? "—"}</b> delayed 30m+</span>
-        <span><b>{ov?.total_stations ?? "—"}</b> stations</span>
-        <span><b>{ov?.total_zones ?? "—"}</b> zones</span>
-        <span>Fresh: <b>{ov?.data_freshness?.fresh ?? "—"}</b></span>
+        <span>{t("footerTrains", { value: ov?.total_trains ?? "—" })}</span>
+        <span>{t("footerRunning", { value: ov?.running_trains ?? "—" })}</span>
+        <span>{t("footerDelayed", { value: ov?.delayed_trains ?? "—" })}</span>
+        <span>{t("footerStations", { value: ov?.total_stations ?? "—" })}</span>
+        <span>{t("footerZones", { value: ov?.total_zones ?? "—" })}</span>
+        <span>{t("footerFresh", { value: ov?.data_freshness?.fresh ?? "—" })}</span>
         {data.feedStats?.available && (
           <>
-            <span><b>{data.feedStats.train_services.toLocaleString()}</b> real train services (RailGrid {data.feedStats.snapshot})</span>
-            <span><b>{data.feedStats.active_scheduled_friday.toLocaleString()}</b> active Fri (real timetable)</span>
+            <span>{t("footerRealServices", { value: number(data.feedStats.train_services), snapshot: data.feedStats.snapshot })}</span>
+            <span>{t("footerActiveFriday", { value: number(data.feedStats.active_scheduled_friday) })}</span>
           </>
         )}
         <span className="spacer" />
-        <span>Reference data: RailGrid India snapshot 2026.12.15 (Datameet stations · eRail train catalogue) · Geometry © OpenStreetMap contributors (schematic until OSM import)</span>
+        <span>{t("referenceData", { snapshot: data.feedStats?.snapshot ?? "—" })}</span>
       </footer>
     </div>
   );

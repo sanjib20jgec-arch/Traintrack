@@ -62,21 +62,21 @@ class RailMiddleware(BaseHTTPMiddleware):
             selected = write_limiter if request.method in {"POST", "PUT", "PATCH", "DELETE"} else limiter
             key = f"{'write:' if selected is write_limiter else ''}{client}"
             if not selected.allow(key):
-                metrics.record(_metric_path(path), 429)
+                metrics.record(_metric_path(path), 429, (time.perf_counter() - started) * 1000)
                 return JSONResponse(
                     {"detail": "Rate limit exceeded. Slow down and retry shortly."},
                     status_code=429, headers={"Retry-After": "60"},
                 )
             length = request.headers.get("content-length")
             if length and length.isdigit() and int(length) > settings.max_request_body_bytes:
-                metrics.record(_metric_path(path), 413)
+                metrics.record(_metric_path(path), 413, (time.perf_counter() - started) * 1000)
                 return JSONResponse({"detail": "Request body too large"}, status_code=413)
         try:
             response = await call_next(request)
         except Exception:
-            metrics.record(_metric_path(path), 500)
+            metrics.record(_metric_path(path), 500, (time.perf_counter() - started) * 1000)
             raise
-        metrics.record(_metric_path(path), response.status_code)
+        metrics.record(_metric_path(path), response.status_code, (time.perf_counter() - started) * 1000)
         response.headers["X-Response-Time-Ms"] = f"{(time.perf_counter() - started) * 1000:.1f}"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
@@ -84,7 +84,7 @@ class RailMiddleware(BaseHTTPMiddleware):
         response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        if path.startswith("/api/"):
+        if path.startswith("/api/") and "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = (
                 "no-cache" if path.startswith("/api/v1/stations") and request.method == "GET" else "no-store"
             )

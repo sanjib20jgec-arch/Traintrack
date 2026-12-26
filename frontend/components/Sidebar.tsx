@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Analytics, RailAlert, StationListItem, TrainListItem } from "../lib/types";
 import { fuzzyMatch } from "../lib/search";
 import { BarList } from "./Charts";
@@ -13,6 +13,7 @@ interface Props {
   trains: TrainListItem[]; stations: StationListItem[];
   alerts: RailAlert[]; analytics: Analytics | null;
   streamStale: boolean;
+  loading?: boolean;
   search: string; setSearch: (s: string) => void;
   /** Debounced copy of `search` used for filtering. */
   filterQuery: string;
@@ -26,8 +27,15 @@ interface Props {
   onResolveAlert: (id: number) => void;
 }
 
+const tabDefinitions: { id: Tab; label: string; icon: typeof TrainIcon }[] = [
+  { id: "trains", label: "trains", icon: TrainIcon },
+  { id: "stations", label: "stations", icon: PinIcon },
+  { id: "alerts", label: "alerts", icon: AlertIcon },
+  { id: "analytics", label: "analytics", icon: ChartIcon },
+];
+
 export default function Sidebar(p: Props) {
-  const { t } = useI18n();
+  const { t, localize, localizeSeverity } = useI18n();
   const [savedSearches, setSavedSearches] = useState<string[]>([]);
   useEffect(() => {
     try {
@@ -36,14 +44,14 @@ export default function Sidebar(p: Props) {
     } catch { /* ignore malformed local state */ }
   }, []);
   const q = p.filterQuery.trim();
-  const trains = p.trains.filter((t) =>
-    fuzzyMatch(q, `${t.train_number} ${t.train_name} ${t.origin} ${t.destination}`) &&
-    (!p.statusFilter || t.status === p.statusFilter) &&
-    (!p.zoneFilter || t.zone === p.zoneFilter));
-  const stations = p.stations.filter((s) =>
-    fuzzyMatch(q, `${s.code} ${s.name}`) &&
-    (!p.zoneFilter || s.zone === p.zoneFilter) &&
-    (!p.divisionFilter || s.division === p.divisionFilter));
+  const trains = p.trains.filter((train) =>
+    fuzzyMatch(q, `${train.train_number} ${train.train_name} ${train.origin} ${train.destination}`) &&
+    (!p.statusFilter || train.status === p.statusFilter) &&
+    (!p.zoneFilter || train.zone === p.zoneFilter));
+  const stations = p.stations.filter((station) =>
+    fuzzyMatch(q, `${station.code} ${station.name}`) &&
+    (!p.zoneFilter || station.zone === p.zoneFilter) &&
+    (!p.divisionFilter || station.division === p.divisionFilter));
   // The full network has ~9.7k stations; cap DOM rows and prompt to refine.
   const shownStations = stations.slice(0, 300);
   const saveSearch = () => {
@@ -56,150 +64,167 @@ export default function Sidebar(p: Props) {
   const clearFilters = () => {
     p.setSearch(""); p.setStatusFilter(""); p.setZoneFilter(""); p.setDivisionFilter("");
   };
+  const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next = index;
+    if (event.key === "ArrowRight") next = (index + 1) % tabDefinitions.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + tabDefinitions.length) % tabDefinitions.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabDefinitions.length - 1;
+    else return;
+    event.preventDefault();
+    p.setTab(tabDefinitions[next].id);
+    const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    buttons?.[next]?.focus();
+  };
 
   return (
     <aside className="sidebar">
-      <div className="tabs" role="tablist" aria-label={t("analytics")}>
-        <button role="tab" aria-selected={p.tab === "trains"} className={`tab-btn${p.tab === "trains" ? " active" : ""}`} onClick={() => p.setTab("trains")}>
-          <TrainIcon size={13} /> {t("trains")}
-        </button>
-        <button role="tab" aria-selected={p.tab === "stations"} className={`tab-btn${p.tab === "stations" ? " active" : ""}`} onClick={() => p.setTab("stations")}>
-          <PinIcon size={13} /> {t("stations")}
-        </button>
-        <button role="tab" aria-selected={p.tab === "alerts"} className={`tab-btn${p.tab === "alerts" ? " active" : ""}`} onClick={() => p.setTab("alerts")}>
-          <AlertIcon size={13} /> {t("alerts")}{p.alerts.some((a) => a.status === "active") ? " ●" : ""}
-        </button>
-        <button role="tab" aria-selected={p.tab === "analytics"} className={`tab-btn${p.tab === "analytics" ? " active" : ""}`} onClick={() => p.setTab("analytics")}>
-          <ChartIcon size={13} /> {t("analytics")}
-        </button>
+      <div className="tabs" role="tablist" aria-label={t("navigationTabs")}>
+        {tabDefinitions.map(({ id, label, icon: Icon }, index) => (
+          <button
+            key={id} id={`rail-tab-${id}`} role="tab" aria-selected={p.tab === id} aria-controls={`rail-panel-${id}`}
+            tabIndex={p.tab === id ? 0 : -1} className={`tab-btn${p.tab === id ? " active" : ""}`}
+            onClick={() => p.setTab(id)} onKeyDown={(event) => handleTabKeyDown(event, index)}
+          >
+            <Icon size={13} /> {t(label)}{id === "alerts" && p.alerts.some((a) => a.status === "active") ? " ●" : ""}
+          </button>
+        ))}
       </div>
 
       <div className="side-tools">
-        <label className="sr-only" htmlFor="train-search">Search train number, name, or station</label>
-        <input id="train-search" className="search-input" placeholder="Search train no/name or station…"
+        <label className="sr-only" htmlFor="train-search">{t("searchLabel")}</label>
+        <input id="train-search" className="search-input" placeholder={t("searchPlaceholder")}
           value={p.search} onChange={(e) => p.setSearch(e.target.value)} />
         <div className="filter-row">
           <button className="small-btn" onClick={saveSearch} disabled={!p.search.trim()}>{t("saveSearch")}</button>
           <button className="small-btn" onClick={clearFilters}>{t("clearFilters")}</button>
         </div>
-        <div className="saved-searches" aria-label={t("savedSearches")}>
+        <div className="saved-searches" role="group" aria-label={t("savedSearches")}>
           {savedSearches.map((value) => <button key={value} className="small-btn" onClick={() => p.setSearch(value)}>{value}</button>)}
         </div>
         <div className="filter-row">
-          <select className="select-input" value={p.statusFilter} onChange={(e) => p.setStatusFilter(e.target.value)}>
-            <option value="">All statuses</option>
-            <option value="running">Running</option>
-            <option value="delayed">Delayed (30m+)</option>
+          <select className="select-input" aria-label={t("statusFilterLabel")} value={p.statusFilter} onChange={(e) => p.setStatusFilter(e.target.value)}>
+            <option value="">{t("allStatuses")}</option>
+            <option value="running">{t("running")}</option>
+            <option value="delayed">{t("delayed")}</option>
           </select>
-          <select className="select-input" value={p.zoneFilter} onChange={(e) => p.setZoneFilter(e.target.value)}>
-            <option value="">All zones</option>
+          <select className="select-input" aria-label={t("zoneFilterLabel")} value={p.zoneFilter} onChange={(e) => p.setZoneFilter(e.target.value)}>
+            <option value="">{t("allZones")}</option>
             {p.zones.map((z) => <option key={z} value={z}>{z}</option>)}
           </select>
         </div>
         {p.tab === "stations" && (
-          <select className="select-input" value={p.divisionFilter}
+          <select className="select-input" aria-label={t("divisionFilterLabel")} value={p.divisionFilter}
             onChange={(e) => p.setDivisionFilter(e.target.value)}>
-            <option value="">All divisions</option>
+            <option value="">{t("allDivisions")}</option>
             {p.divisions.map((d) => <option key={d} value={d}>{d}</option>)}
           </select>
         )}
       </div>
 
-      <div className="side-list">
+      <>
+      <div
+        className="side-list" id={`rail-panel-${p.tab}`} role="tabpanel" aria-labelledby={`rail-tab-${p.tab}`} aria-busy={p.loading}
+      >
+        {p.loading && ((p.tab === "trains" && trains.length === 0) || (p.tab === "stations" && stations.length === 0) || (p.tab === "alerts" && p.alerts.length === 0) || (p.tab === "analytics" && !p.analytics)) && (
+          <p className="muted loading-state" role="status">{t("loading")}</p>
+        )}
         {p.tab === "trains" && (
           <>
-            <p className="muted" aria-live="polite">{trains.length} {t("trains")} · DEMO simulator positions</p>
-            {trains.map((t) => (
-              <button key={t.train_number}
-                className={`list-item${p.selectedTrain === t.train_number ? " selected" : ""}`}
-                onClick={() => p.onSelectTrain(t.train_number)}>
+            <p className="muted" aria-live="polite">{t("trainListSummary", { count: trains.length })}</p>
+            {trains.map((train) => (
+              <button key={train.train_number} type="button" aria-pressed={p.selectedTrain === train.train_number}
+                className={`list-item${p.selectedTrain === train.train_number ? " selected" : ""}`}
+                onClick={() => p.onSelectTrain(train.train_number)}>
                 <div className="tt">
-                  <span>{t.train_number} · {t.train_name}</span>
-                  <span className={`pill ${t.delay_minutes >= 30 ? "red" : "green"}`}>
-                    {t.delay_minutes >= 30 ? `+${t.delay_minutes}m` : "on time"}
+                  <span>{train.train_number} · {train.train_name}</span>
+                  <span className={`pill ${train.delay_minutes >= 30 ? "red" : "green"}`}>
+                    {train.delay_minutes >= 30 ? t("delayValue", { value: train.delay_minutes }) : t("onTime")}
                   </span>
-                  {(p.streamStale || t.data_freshness === "stale") && <span className="pill red">stale</span>}
+                  {(p.streamStale || train.data_freshness === "stale") && <span className="pill red">{t("stale")}</span>}
                 </div>
-                <div className="tm">{t.origin} → {t.destination} · {t.zone} · {t.category}</div>
-                <div className="tm">{Math.round(t.speed_kmh)} km/h · {Math.round(t.route_progress * 100)}% · {t.data_freshness}</div>
-                {Boolean(t.anomaly_types?.length) && <div className="tm anomaly-text">⚠ {t.anomaly_types?.join(", ")}</div>}
+                <div className="tm">{train.origin} → {train.destination} · {train.zone} · {train.category}</div>
+                <div className="tm">{Math.round(train.speed_kmh)} km/h · {Math.round(train.route_progress * 100)}% · {localize(train.data_freshness)}</div>
+                {Boolean(train.anomaly_types?.length) && <div className="tm anomaly-text">⚠ {train.anomaly_types?.map((type) => localize(type)).join(", ")}</div>}
               </button>
             ))}
-            {trains.length === 0 && <p className="muted">No trains match. Is the backend running on :8000?</p>}
+            {trains.length === 0 && !p.loading && <p className="muted">{t("noTrainsBackend")}</p>}
           </>
         )}
 
         {p.tab === "stations" && (
           <>
-            <p className="muted">{stations.length.toLocaleString()} stations
-              {stations.length > shownStations.length && ` · showing first ${shownStations.length} — refine search or filters`}</p>
-            {shownStations.map((s) => (
-              <button key={s.code}
-                className={`list-item${p.selectedStation === s.code ? " selected" : ""}`}
-                onClick={() => p.onSelectStation(s.code)}>
-                <div className="tt"><span>{s.code} · {s.name}</span>
-                  <span className="pill blue">{s.trains_served}</span></div>
-                <div className="tm">{s.zone_name} · {s.division} division</div>
+            <p className="muted">{t("stationListSummary", { count: stations.length.toLocaleString() })}
+              {stations.length > shownStations.length && ` · ${t("showingFirst", { shown: shownStations.length })}`}</p>
+            {shownStations.map((station) => (
+              <button key={station.code} type="button" aria-pressed={p.selectedStation === station.code}
+                className={`list-item${p.selectedStation === station.code ? " selected" : ""}`}
+                onClick={() => p.onSelectStation(station.code)}>
+                <div className="tt"><span>{station.code} · {station.name}</span>
+                  <span className="pill blue" aria-label={t("trainsServed", { count: station.trains_served })}>{station.trains_served}</span></div>
+                <div className="tm">{t("stationListMeta", { zone: station.zone_name || station.zone, division: station.division, suffix: t("divisionSuffix") })}</div>
               </button>
             ))}
+            {stations.length === 0 && !p.loading && <p className="muted">{t("noStations")}</p>}
           </>
         )}
 
         {p.tab === "alerts" && (
           <>
-            {p.alerts.map((a) => (
-              <div key={a.id} className={`alert-card ${a.severity}${a.status === "resolved" ? " resolved" : ""}`}>
-                <div className="tt" style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <b>{a.title}</b>
-                  <span className={`pill ${a.status === "active" ? "amber" : "grey"}`}>{a.status}</span>
+            {p.alerts.map((alert) => (
+              <div key={alert.id} className={`alert-card ${alert.severity}${alert.status === "resolved" ? " resolved" : ""}`}>
+                <div className="tt alert-card-heading">
+                  <b>{alert.title}</b>
+                  <span className={`pill ${alert.status === "active" ? "amber" : "grey"}`}>{localize(alert.status)}</span>
                 </div>
-                <div className="tm muted">{a.reference_type} {a.reference_id} · {a.alert_type} · {a.severity}</div>
-                {a.description && <div style={{ marginTop: 4 }}>{a.description}</div>}
-                {a.status === "active" && (
-                  <button className="small-btn" style={{ marginTop: 6 }}
-                    onClick={() => p.onResolveAlert(a.id)}>Resolve</button>
+                <div className="tm muted">{localize(alert.reference_type)} {alert.reference_id} · {localize(alert.alert_type)} · {localizeSeverity(alert.severity)}</div>
+                {alert.description && <div className="alert-description">{alert.description}</div>}
+                {alert.status === "active" && (
+                  <button type="button" className="small-btn alert-resolve" aria-label={t("resolveAlert")}
+                    onClick={() => p.onResolveAlert(alert.id)}>{t("resolve")}</button>
                 )}
               </div>
             ))}
-            {p.alerts.length === 0 && <p className="muted">No alerts.</p>}
+            {p.alerts.length === 0 && !p.loading && <p className="muted">{t("noAlerts")}</p>}
           </>
         )}
 
         {p.tab === "analytics" && p.analytics && (
-          <div style={{ padding: "2px 4px" }}>
-            <BarList title="Delay distribution"
-              rows={p.analytics.delay_distribution.map((d) => ({ label: d.label, value: d.count }))} orange />
-            <BarList title="Trains by zone"
-              rows={p.analytics.zone_distribution.map((d) => ({ label: d.zone, value: d.trains }))} />
-            <BarList title="Trains by category"
-              rows={p.analytics.category_distribution.map((d) => ({ label: d.category, value: d.trains }))} />
-            <BarList title="Busiest stations (trains served)"
-              rows={p.analytics.station_traffic.map((d) => ({ label: d.code, value: d.trains }))} />
-            <BarList title="Data freshness"
-              rows={Object.entries(p.analytics.data_freshness).map(([k, v]) => ({ label: k, value: v }))} />
+          <div className="analytics-panel">
+            <BarList title={t("delayDistribution")} rows={p.analytics.delay_distribution.map((d) => ({ label: d.label, value: d.count }))} orange />
+            <BarList title={t("trainsByZone")} rows={p.analytics.zone_distribution.map((d) => ({ label: d.zone, value: d.trains }))} />
+            <BarList title={t("trainsByCategory")} rows={p.analytics.category_distribution.map((d) => ({ label: d.category, value: d.trains }))} />
+            <BarList title={t("busiestStations")} rows={p.analytics.station_traffic.map((d) => ({ label: d.code, value: d.trains }))} />
+            <BarList title={t("dataFreshnessChart")} rows={Object.entries(p.analytics.data_freshness).map(([k, v]) => ({ label: localize(k), value: v }))} />
             {Boolean(p.analytics.corridors?.length) && (
-              <BarList title="Most-delayed corridors"
-                rows={(p.analytics.corridors ?? []).map((c) => ({
-                  label: `${c.origin}→${c.destination}`, value: c.average_delay_minutes,
-                }))} orange />
+              <BarList title={t("mostDelayedCorridors")} rows={(p.analytics.corridors ?? []).map((c) => ({
+                label: `${c.origin}→${c.destination}`, value: c.average_delay_minutes,
+              }))} orange />
             )}
             {Boolean(p.analytics.bottleneck_stations?.length) && (
-              <BarList title="Delay bottlenecks (stations)"
-                rows={(p.analytics.bottleneck_stations ?? []).map((s) => ({
-                  label: s.code, value: s.delayed_trains,
-                }))} orange />
+              <BarList title={t("delayBottlenecks")} rows={(p.analytics.bottleneck_stations ?? []).map((s) => ({
+                label: s.code, value: s.delayed_trains,
+              }))} orange />
             )}
             {Boolean(p.analytics.delay_heatmap?.length) && (
-              <BarList title="Zone delay heat"
-                rows={(p.analytics.delay_heatmap ?? []).map((z) => ({
-                  label: z.zone, value: z.average_delay_minutes,
-                }))} orange />
+              <BarList title={t("zoneDelayHeat")} rows={(p.analytics.delay_heatmap ?? []).map((z) => ({
+                label: z.zone, value: z.average_delay_minutes,
+              }))} orange />
             )}
-            <p className="muted">On-time (≤15m): {p.analytics.punctuality.on_time_pct}% · Avg delay: {p.analytics.punctuality.average_delay_minutes}m · Max: {p.analytics.punctuality.max_delay_minutes}m</p>
-            {p.analytics.analytics_basis && <p className="muted">{p.analytics.analytics_basis}</p>}
+            <p className="muted">{t("punctualitySummary", {
+              onTime: p.analytics.punctuality.on_time_pct,
+              average: p.analytics.punctuality.average_delay_minutes,
+              maximum: p.analytics.punctuality.max_delay_minutes,
+            })}</p>
+            {p.analytics.analytics_basis && <p className="muted">{localize(p.analytics.analytics_basis)}</p>}
           </div>
         )}
+        {p.tab === "analytics" && !p.analytics && !p.loading && <p className="muted">{t("noData")}</p>}
       </div>
+      {tabDefinitions.filter(({ id }) => id !== p.tab).map(({ id }) => (
+        <div key={id} id={`rail-panel-${id}`} role="tabpanel" aria-labelledby={`rail-tab-${id}`} hidden />
+      ))}
+      </>
     </aside>
   );
 }

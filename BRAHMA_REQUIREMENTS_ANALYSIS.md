@@ -1,5 +1,9 @@
 # Bharat Rail 3D - Requirements Analysis
 
+> **Historical requirements note (2026-12-26):** 3D/Cesium and PostgreSQL were earlier target
+> choices. Current runtime behavior and the approved execution sequence are defined by
+> `README.md` and `docs/IMPROVEMENT_ROADMAP.md`; simulated data remains explicitly labelled DEMO.
+
 ## Project Vision
 A real-time national Indian railway monitoring and digital twin platform combining:
 - Interactive 3D geographical environment of India

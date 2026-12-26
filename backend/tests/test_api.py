@@ -35,6 +35,17 @@ def test_health(client):
     assert any("simulator" in n for n in names)
 
 
+def test_metrics_expose_cache_and_storage_growth(client):
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    assert "traintrack_cache_hits_total" in response.text
+    assert "traintrack_cache_memory_entries" in response.text
+    assert "traintrack_storage_database_bytes" in response.text
+    assert "traintrack_storage_observation_count" in response.text
+    assert "traintrack_storage_alert_count" in response.text
+    assert "traintrack_storage_resolved_alert_count" in response.text
+
+
 def test_overview_and_analytics(client):
     ov = client.get("/api/v1/overview").json()
     assert ov["total_trains"] >= 17
@@ -94,6 +105,49 @@ def test_stations(client):
     assert client.get("/api/v1/stations/ZZZZ").status_code == 404
 
 
+def test_station_pages_are_bounded_and_etag_revalidates(client):
+    first = client.get("/api/v1/stations/", params={"page": 1, "pageSize": 500})
+    assert first.status_code == 200
+    assert len(first.json()["stations"]) <= 500
+    etag = first.headers["ETag"]
+    cached = client.get(
+        "/api/v1/stations/", params={"page": 1, "pageSize": 500},
+        headers={"If-None-Match": etag},
+    )
+    assert cached.status_code == 304
+    assert cached.headers["ETag"] == etag
+    second = client.get("/api/v1/stations/", params={"page": 2, "pageSize": 500})
+    assert second.status_code == 200
+    assert not ({row["code"] for row in first.json()["stations"]}
+                & {row["code"] for row in second.json()["stations"]})
+    assert client.get("/api/v1/stations/", params={"pageSize": 501}).status_code == 422
+
+
+def test_train_sql_filters_sorting_and_pagination(client):
+    delayed = client.get("/api/v1/trains/", params={"status": "delayed", "pageSize": 500}).json()
+    assert all(row["status"] == "delayed" for row in delayed["trains"])
+    assert delayed["total"] == len(delayed["trains"])
+    by_zone = client.get("/api/v1/trains/", params={"zone": "wr", "pageSize": 500}).json()
+    assert by_zone["total"] >= 2
+    assert all(row["zone"] == "WR" for row in by_zone["trains"])
+    first = client.get(
+        "/api/v1/trains/", params={"page": 1, "pageSize": 10, "sort": "name"},
+    ).json()
+    second = client.get(
+        "/api/v1/trains/", params={"page": 2, "pageSize": 10, "sort": "name"},
+    ).json()
+    names = [row["train_name"] for row in first["trains"] + second["trains"]]
+    assert names == sorted(names)
+    assert not ({row["train_number"] for row in first["trains"]}
+                & {row["train_number"] for row in second["trains"]})
+    delays = client.get(
+        "/api/v1/trains/", params={"pageSize": 500, "sort": "delay", "order": "desc"},
+    ).json()["trains"]
+    assert [row["delay_minutes"] for row in delays] == sorted(
+        [row["delay_minutes"] for row in delays], reverse=True,
+    )
+
+
 def test_zones_and_routes(client):
     zones = client.get("/api/v1/zones").json()
     assert zones["total"] == 17
@@ -102,6 +156,25 @@ def test_zones_and_routes(client):
     routes = client.get("/api/v1/routes").json()
     assert len(routes["routes"]) >= 17
     assert all(rt["source"] in ("schematic", "mixed", "osm") for rt in routes["routes"])
+
+
+def test_reference_revision_invalidates_zone_cache(client):
+    from app.database import bump_reference_revision, db_session, reference_revision
+
+    before = client.get("/api/v1/zones").json()
+    original = next(zone["name"] for zone in before["zones"] if zone["code"] == "ER")
+    with db_session() as conn:
+        original_revision = reference_revision(conn)
+    try:
+        with db_session() as conn:
+            conn.execute("UPDATE railway_zones SET name = ? WHERE code = 'ER'", (original + " [test]",))
+            bump_reference_revision(conn)
+        after = client.get("/api/v1/zones").json()
+        assert next(zone["name"] for zone in after["zones"] if zone["code"] == "ER") == original + " [test]"
+    finally:
+        with db_session() as conn:
+            conn.execute("UPDATE railway_zones SET name = ? WHERE code = 'ER'", (original,))
+            conn.execute(f"PRAGMA user_version = {original_revision}")
 
 
 def test_alerts_create_dedup_resolve(client):
@@ -128,6 +201,16 @@ def test_websocket_binary_frames(client):
         assert -9000000 <= lat_e5 <= 9000000
         assert 0 <= heading_e2 < 36000
     assert 12951 in numbers
+
+
+def test_websocket_disconnect_removes_subscriber(client):
+    from app.main import hub
+
+    before = len(hub.subscribers)
+    with client.websocket_connect("/api/v1/stream") as ws:
+        assert len(hub.subscribers) == before + 1
+        assert len(ws.receive_bytes()) >= 16
+    assert len(hub.subscribers) == before
 
 
 def test_zones_have_indicative_extent(client):
@@ -162,6 +245,21 @@ def test_write_auth_when_key_configured(client, monkeypatch):
     assert ok.status_code == 200
     assert client.post(f"/api/v1/alerts/{ok.json()['id']}/resolve").status_code == 401
     monkeypatch.setattr(settings, "write_api_key", "")
+
+
+def test_production_defaults_closed_without_credentials(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "write_api_key", "")
+    monkeypatch.setattr(settings, "admin_api_key", "")
+    monkeypatch.setattr(settings, "jwt_secret", "")
+    payload = {"reference_type": "train", "reference_id": "12047",
+               "alert_type": "delay", "severity": "low", "title": "Production auth test"}
+    assert client.post("/api/v1/alerts/", json=payload).status_code == 401
+    assert client.get("/api/v1/health").status_code == 200
+    me = client.get("/api/v1/auth/me").json()
+    assert me["enforced"] is True and me["role"] == "viewer"
 
 
 def test_station_division_filter(client):
@@ -412,6 +510,21 @@ def test_rate_limiter_evicts_when_full():
     assert len(lim._buckets) <= 3
 
 
+def test_rate_limit_middleware_returns_retryable_429(client, monkeypatch):
+    import app.cache as cache_module
+    from app import middleware
+    from app.cache import CacheService
+    from app.ratelimit import TokenBucketLimiter
+
+    monkeypatch.setattr(cache_module, "cache", CacheService(""))
+    monkeypatch.setattr(middleware, "limiter", TokenBucketLimiter(capacity=1, refill_per_second=0))
+    assert client.get("/api/v1/health").status_code == 200
+    response = client.get("/api/v1/health")
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "60"
+    assert "Rate limit exceeded" in response.json()["detail"]
+
+
 def test_shift_hhmm_midnight_rollover():
     from app.routers.helpers import shift_hhmm
 
@@ -442,6 +555,11 @@ def test_cache_service_in_memory_ttl():
     assert c.get_json("k1") == {"ok": True}
     c.set_json("k2", {"expired": True}, ttl_seconds=-1.0)
     assert c.get_json("k2") is None
+    snapshot = c.snapshot()
+    assert snapshot["hits"] == 1
+    assert snapshot["misses"] == 1
+    assert snapshot["sets"] == 2
+    assert snapshot["memory_entries"] >= 1
 
 
 def test_rbac_jwt_and_api_keys(client, monkeypatch):

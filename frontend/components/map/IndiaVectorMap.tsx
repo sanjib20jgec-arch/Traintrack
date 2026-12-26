@@ -12,6 +12,8 @@ import {
   type ViewportState,
 } from "../../lib/indiaProjection";
 import type { Analytics, LatLng, RouteGeometry, StationListItem, ZoneInfo } from "../../lib/types";
+import { DEFAULT_MAP_PALETTE, readMapPalette, routeStrokeColor, type MapPalette } from "../../lib/mapTheme";
+import { useI18n } from "../I18nProvider";
 
 export interface MapSettings {
   routes: boolean;
@@ -47,8 +49,6 @@ interface HitCandidate extends PickCandidate {
 }
 
 type Ring = [number, number][]; // [lng, lat][]
-
-const ZONE_COLORS = ["#38bdf8", "#fb923c", "#34d399", "#f472b6", "#fbbf24", "#a78bfa", "#f87171"];
 
 function extractPolygonRings(geojson: unknown): Ring[] {
   const rings: Ring[] = [];
@@ -86,12 +86,6 @@ function extractPolygonRings(geojson: unknown): Ring[] {
   return rings;
 }
 
-function routeStrokeColor(source: string): string {
-  if (source === "osm") return "#84cc16"; // lime
-  if (source === "mixed") return "#facc15"; // yellow
-  return "#38bdf8"; // sky-blue schematic
-}
-
 function drawChevron(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -100,6 +94,8 @@ function drawChevron(
   size: number,
   fill: string,
   isSelected: boolean,
+  palette: MapPalette,
+  delayed = false,
 ) {
   ctx.save();
   ctx.translate(x, y);
@@ -108,11 +104,14 @@ function drawChevron(
   if (isSelected) {
     ctx.beginPath();
     ctx.arc(0, 0, size * 1.45, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(250, 204, 21, 0.2)";
+    ctx.globalAlpha = 0.2;
+    ctx.fillStyle = palette.amber;
     ctx.fill();
+    ctx.globalAlpha = 0.85;
     ctx.lineWidth = 1.5;
-    ctx.strokeStyle = "rgba(250, 204, 21, 0.85)";
+    ctx.strokeStyle = palette.amber;
     ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 
   ctx.beginPath();
@@ -125,12 +124,21 @@ function drawChevron(
   ctx.fillStyle = fill;
   ctx.fill();
   ctx.lineWidth = isSelected ? 2 : 1.4;
-  ctx.strokeStyle = isSelected ? "#ffffff" : "#040c18";
+  ctx.strokeStyle = isSelected ? palette.text : palette.outline;
   ctx.stroke();
+  if (delayed) {
+    // A dashed outline keeps delay status distinguishable without relying on red.
+    ctx.setLineDash([2, 2]);
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = palette.text;
+    ctx.strokeRect(-size * 1.15, -size * 1.15, size * 2.3, size * 2.3);
+    ctx.setLineDash([]);
+  }
   ctx.restore();
 }
 
 export default function IndiaVectorMap(p: Props) {
+  const { t } = useI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -151,10 +159,23 @@ export default function IndiaVectorMap(p: Props) {
 
   // Latest props in refs for rAF loop & event handlers
   const propsRef = useRef(p);
-  propsRef.current = p;
+  useEffect(() => { propsRef.current = p; }, [p]);
   const renderDirtyRef = useRef(true);
   const renderRequestRef = useRef<() => void>(() => {});
   const reducedMotionRef = useRef(false);
+  const paletteRef = useRef<MapPalette>(DEFAULT_MAP_PALETTE);
+
+  useEffect(() => {
+    const updatePalette = () => {
+      paletteRef.current = readMapPalette(document.documentElement);
+      renderDirtyRef.current = true;
+      renderRequestRef.current();
+    };
+    updatePalette();
+    const observer = new MutationObserver(updatePalette);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     renderDirtyRef.current = true;
@@ -341,6 +362,7 @@ export default function IndiaVectorMap(p: Props) {
       const { width, height, dpr } = sizeRef.current;
       const curProps = propsRef.current;
       const settings = curProps.settings;
+      const palette = paletteRef.current;
       let animating = false;
 
       // 1. Update fly-to viewport animation if active
@@ -372,7 +394,7 @@ export default function IndiaVectorMap(p: Props) {
         const cur = displayPosRef.current.get(num);
         if (!cur) {
           displayPosRef.current.set(num, { ...tgt });
-          animating = true;
+          animating = !reducedMotionRef.current;
           return;
         }
         const dLat = tgt.lat - cur.lat;
@@ -391,6 +413,7 @@ export default function IndiaVectorMap(p: Props) {
       // 3. Continuous followSelected tracking (only when zoomed in and not dragging/pinching/flying)
       if (
         settings.followSelected &&
+        !reducedMotionRef.current &&
         curProps.selectedTrain &&
         !dragRef.current.active &&
         !pinchRef.current.active &&
@@ -431,8 +454,8 @@ export default function IndiaVectorMap(p: Props) {
         height * 0.5,
         Math.max(width, height) * 0.75,
       );
-      bgGrad.addColorStop(0, "#09192e");
-      bgGrad.addColorStop(1, "#040b16");
+      bgGrad.addColorStop(0, palette.backgroundCenter);
+      bgGrad.addColorStop(1, palette.background);
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, width, height);
 
@@ -447,8 +470,8 @@ export default function IndiaVectorMap(p: Props) {
 
       ctx.save();
       ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.09)";
-      ctx.fillStyle = "rgba(148, 163, 184, 0.42)";
+      ctx.strokeStyle = palette.grid;
+      ctx.fillStyle = palette.muted;
       ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
 
       ctx.beginPath();
@@ -486,7 +509,7 @@ export default function IndiaVectorMap(p: Props) {
         height,
       );
       const ringUnit = Math.abs(indiaCenter.y - refOuter.y);
-      ctx.strokeStyle = "rgba(34, 211, 238, 0.06)";
+      ctx.strokeStyle = palette.grid;
       ctx.setLineDash([4, 6]);
       for (const mult of [0.5, 1, 1.5]) {
         ctx.beginPath();
@@ -509,12 +532,14 @@ export default function IndiaVectorMap(p: Props) {
           }
           ctx.closePath();
         }
-        ctx.fillStyle = "rgba(56, 189, 248, 0.065)";
+        ctx.globalAlpha = 0.065;
+        ctx.fillStyle = palette.accent;
         ctx.fill();
-        ctx.shadowColor = "rgba(34, 211, 238, 0.7)";
+        ctx.globalAlpha = 1;
+        ctx.shadowColor = palette.accent;
         ctx.shadowBlur = 10;
         ctx.lineWidth = 2;
-        ctx.strokeStyle = "#22d3ee";
+        ctx.strokeStyle = palette.accent;
         ctx.stroke();
         ctx.restore();
       }
@@ -523,7 +548,7 @@ export default function IndiaVectorMap(p: Props) {
       if (settings.zoneExtents && curProps.zones.length > 0) {
         curProps.zones.forEach((z, zi) => {
           if (!z.extent || z.extent.length < 3) return;
-          const color = ZONE_COLORS[zi % ZONE_COLORS.length];
+          const color = palette.zoneColors[zi % palette.zoneColors.length];
           ctx.save();
           ctx.beginPath();
           for (let i = 0; i < z.extent.length; i++) {
@@ -559,7 +584,7 @@ export default function IndiaVectorMap(p: Props) {
           });
           ctx.closePath();
           ctx.globalAlpha = heat.intensity === "high" ? 0.28 : heat.intensity === "medium" ? 0.17 : 0.08;
-          ctx.fillStyle = heat.intensity === "high" ? "#ef4444" : heat.intensity === "medium" ? "#f59e0b" : "#22c55e";
+          ctx.fillStyle = heat.intensity === "high" ? palette.red : heat.intensity === "medium" ? palette.amber : palette.green;
           ctx.fill();
           ctx.restore();
         });
@@ -569,7 +594,7 @@ export default function IndiaVectorMap(p: Props) {
           if (pt.x < 0 || pt.x > width || pt.y < 0 || pt.y > height) return;
           ctx.save();
           ctx.globalAlpha = 0.22;
-          ctx.fillStyle = station.delayed_trains > 0 ? "#ef4444" : "#f59e0b";
+          ctx.fillStyle = station.delayed_trains > 0 ? palette.red : palette.amber;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 8 + Math.min(18, station.delayed_trains * 2), 0, Math.PI * 2);
           ctx.fill();
@@ -594,7 +619,7 @@ export default function IndiaVectorMap(p: Props) {
             if (i === 0) ctx.moveTo(pt.x, pt.y);
             else ctx.lineTo(pt.x, pt.y);
           }
-          ctx.strokeStyle = routeStrokeColor(r.source);
+          ctx.strokeStyle = routeStrokeColor(r.source, palette);
           ctx.globalAlpha = 0.38;
           ctx.lineWidth = 1.5;
           ctx.lineJoin = "round";
@@ -611,11 +636,11 @@ export default function IndiaVectorMap(p: Props) {
             if (i === 0) ctx.moveTo(pt.x, pt.y);
             else ctx.lineTo(pt.x, pt.y);
           }
-          ctx.strokeStyle = routeStrokeColor(selectedRoute.source);
+          ctx.strokeStyle = routeStrokeColor(selectedRoute.source, palette);
           ctx.globalAlpha = 0.95;
           ctx.lineWidth = 3.5;
           ctx.lineJoin = "round";
-          ctx.shadowColor = routeStrokeColor(selectedRoute.source);
+          ctx.shadowColor = routeStrokeColor(selectedRoute.source, palette);
           ctx.shadowBlur = 8;
           ctx.stroke();
           ctx.restore();
@@ -649,11 +674,11 @@ export default function IndiaVectorMap(p: Props) {
             visibleForLabels.push({ code: s.code, x: pt.x, y: pt.y, distSq: dx * dx + dy * dy });
           }
         }
-        ctx.fillStyle = "#22d3ee";
+        ctx.fillStyle = palette.station;
         ctx.fill();
         if (vp.zoom >= 2.5) {
           ctx.lineWidth = 1;
-          ctx.strokeStyle = "#040c18";
+          ctx.strokeStyle = palette.outline;
           ctx.stroke();
         }
 
@@ -672,10 +697,10 @@ export default function IndiaVectorMap(p: Props) {
             occupied.add(cell);
             drawn++;
 
-            ctx.fillStyle = "rgba(4, 12, 24, 0.72)";
+            ctx.fillStyle = palette.labelBackground;
             const tw = ctx.measureText(st.code).width + 6;
             ctx.fillRect(st.x - tw / 2, st.y - 17, tw, 12);
-            ctx.fillStyle = "#e2e8f0";
+            ctx.fillStyle = palette.text;
             ctx.fillText(st.code, st.x, st.y - 6);
           }
         }
@@ -684,10 +709,10 @@ export default function IndiaVectorMap(p: Props) {
         if (selectedStPt) {
           ctx.beginPath();
           ctx.arc(selectedStPt.x, selectedStPt.y, 7.5, 0, Math.PI * 2);
-          ctx.fillStyle = "#facc15";
+          ctx.fillStyle = palette.amber;
           ctx.fill();
           ctx.lineWidth = 2;
-          ctx.strokeStyle = "#040c18";
+          ctx.strokeStyle = palette.outline;
           ctx.stroke();
 
           if (settings.labels) {
@@ -695,9 +720,9 @@ export default function IndiaVectorMap(p: Props) {
             ctx.textAlign = "center";
             ctx.textBaseline = "bottom";
             const tw = ctx.measureText(selectedStPt.code).width + 8;
-            ctx.fillStyle = "rgba(4, 12, 24, 0.85)";
+            ctx.fillStyle = palette.labelBackground;
             ctx.fillRect(selectedStPt.x - tw / 2, selectedStPt.y - 24, tw, 15);
-            ctx.fillStyle = "#facc15";
+            ctx.fillStyle = palette.amber;
             ctx.fillText(selectedStPt.code, selectedStPt.x, selectedStPt.y - 11);
           }
         }
@@ -706,7 +731,7 @@ export default function IndiaVectorMap(p: Props) {
 
       // 9. LERP-animated directional train chevrons/markers
       const baseSize = vp.zoom >= 4 ? 9.5 : vp.zoom >= 2 ? 8 : 6.8;
-      let selectedTrainDraw: { num: string; x: number; y: number; heading: number } | null = null;
+      let selectedTrainDraw: { num: string; x: number; y: number; heading: number; delayed: boolean } | null = null;
       const labelTrains: { num: string; x: number; y: number; selected: boolean }[] = [];
 
       displayPosRef.current.forEach((pos, num) => {
@@ -714,14 +739,14 @@ export default function IndiaVectorMap(p: Props) {
         if (pt.x < -24 || pt.x > width + 24 || pt.y < -24 || pt.y > height + 24) return;
 
         const heading = curProps.headings.get(num) ?? 0;
+        const delay = curProps.delays.get(num) ?? 0;
         if (num === curProps.selectedTrain) {
-          selectedTrainDraw = { num, x: pt.x, y: pt.y, heading };
+          selectedTrainDraw = { num, x: pt.x, y: pt.y, heading, delayed: delay >= 30 };
           return;
         }
 
-        const delay = curProps.delays.get(num) ?? 0;
-        const fill = delay >= 30 ? "#f87171" : "#fb923c";
-        drawChevron(ctx, pt.x, pt.y, heading, baseSize, fill, false);
+        const fill = delay >= 30 ? palette.red : palette.orange;
+        drawChevron(ctx, pt.x, pt.y, heading, baseSize, fill, false, palette, delay >= 30);
 
         if (settings.labels && vp.zoom >= 2.0) {
           labelTrains.push({ num, x: pt.x, y: pt.y, selected: false });
@@ -730,8 +755,8 @@ export default function IndiaVectorMap(p: Props) {
 
       // Draw selected train chevron on top
       if (selectedTrainDraw) {
-        const st = selectedTrainDraw as { num: string; x: number; y: number; heading: number };
-        drawChevron(ctx, st.x, st.y, st.heading, baseSize + 2.5, "#facc15", true);
+        const st = selectedTrainDraw as { num: string; x: number; y: number; heading: number; delayed: boolean };
+        drawChevron(ctx, st.x, st.y, st.heading, baseSize + 2.5, palette.amber, true, palette, st.delayed);
         if (settings.labels) {
           labelTrains.push({ num: st.num, x: st.x, y: st.y, selected: true });
         }
@@ -754,9 +779,9 @@ export default function IndiaVectorMap(p: Props) {
             : "bold 10px ui-sans-serif, system-ui, sans-serif";
           const tw = ctx.measureText(lt.num).width + 8;
           const yOff = lt.selected ? 16 : 13;
-          ctx.fillStyle = "rgba(4, 12, 24, 0.82)";
+          ctx.fillStyle = palette.labelBackground;
           ctx.fillRect(lt.x - tw / 2, lt.y - yOff - 13, tw, 14);
-          ctx.fillStyle = lt.selected ? "#facc15" : "#ffffff";
+          ctx.fillStyle = lt.selected ? palette.amber : palette.text;
           ctx.fillText(lt.num, lt.x, lt.y - yOff);
         }
         ctx.restore();
@@ -1023,7 +1048,8 @@ export default function IndiaVectorMap(p: Props) {
         className="india-map-canvas"
         tabIndex={0}
         role="img"
-        aria-label="Rail network map. Use arrow keys to pan, plus and minus to zoom, and Home to reset. Select a train or station from the sidebar for a screen-reader-friendly list."
+        aria-label={t("mapAria")}
+        aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - Home"
         onKeyDown={handleKeyDown}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
@@ -1035,30 +1061,29 @@ export default function IndiaVectorMap(p: Props) {
         onTouchCancel={handleTouchEnd}
       />
 
-      <div className="map-zoom-controls" aria-label="Map zoom controls">
-        <button type="button" onClick={() => zoomBy(1.4)} title="Zoom in" aria-label="Zoom in">
+      <div className="map-zoom-controls" role="group" aria-label={t("mapZoomControls")}>
+        <button type="button" onClick={() => zoomBy(1.4)} title={t("zoomIn")} aria-label={t("zoomIn")}>
           +
         </button>
-        <button type="button" onClick={() => zoomBy(1 / 1.4)} title="Zoom out" aria-label="Zoom out">
+        <button type="button" onClick={() => zoomBy(1 / 1.4)} title={t("zoomOut")} aria-label={t("zoomOut")}>
           −
         </button>
         <button
           type="button"
           className="reset-btn"
           onClick={resetIndia}
-          title="Reset view to India"
+          title={t("resetIndia")}
+          aria-label={t("resetIndia")}
         >
-          Reset India
+          {t("resetIndia")}
         </button>
       </div>
 
       <div className="map-legend">
-        <b>India</b> · <b style={{ color: "#fb923c" }}>● {p.positions.size} trains on map</b>{" "}
-        (orange = running, red = delayed ≥30m, yellow = selected; click a marker)
+        <span>{t("mapLegend", { count: p.positions.size })}</span>
         <br />
-        lines = routes (lime OSM, yellow mixed, blue schematic) · cyan dots = stations (
-        {p.stations.length.toLocaleString()})
-        {p.settings.zoneExtents && <> · zone hulls indicative, not official boundaries</>}
+        <span>{t("mapLegendRoutes")} · {t("mapStationLegend", { count: p.stations.length.toLocaleString() })}</span>
+        {p.settings.zoneExtents && <span> · {t("zoneHullsIndicative")}</span>}
       </div>
     </div>
   );

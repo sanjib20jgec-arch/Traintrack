@@ -13,11 +13,10 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from .simulation import LiveTrain
-from .tracks import haversine_km, is_valid_coordinate, nearest_arc_distance
-
 from .anomalies import evaluate_anomaly_alerts  # noqa: F401  (re-exported for callers)
 from .rules import load_rules
+from .simulation import LiveTrain
+from .tracks import haversine_km, is_valid_coordinate, nearest_arc_distance
 
 
 @dataclass
@@ -225,8 +224,25 @@ def prune_observations(conn: sqlite3.Connection, retention_hours: float) -> int:
             break
         conn.commit()
         total += deleted
-        if total >= 200_000:  # safety valve for pathological loops
+    return total
+
+
+def prune_alerts(conn: sqlite3.Connection, retention_hours: float) -> int:
+    """Prune old resolved alerts in batches; never delete active alerts."""
+    if retention_hours <= 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=float(retention_hours))).isoformat()
+    total = 0
+    while True:
+        cur = conn.execute(
+            "DELETE FROM alerts WHERE id IN ("
+            " SELECT id FROM alerts WHERE status = 'resolved'"
+            " AND datetime(COALESCE(resolved_at, created_at)) < datetime(?) LIMIT 5000)", (cutoff,))
+        deleted = cur.rowcount
+        if deleted == 0:
             break
+        conn.commit()
+        total += deleted
     return total
 
 
@@ -432,7 +448,7 @@ def poll_authorized_feed(conn: sqlite3.Connection, hub: object) -> int:
             raise ValueError("Feed payload must be a JSON list or {'trains': [...]}")
         applied = apply_feed_observations(conn, hub, records)
         return applied
-    except Exception as exc:
+    except Exception:
         _feed_state["last_failure"] = datetime.now(timezone.utc).isoformat()
         _feed_state["failure_count"] = int(_feed_state["failure_count"] or 0) + 1
         _feed_state["consecutive_failures"] = int(_feed_state["consecutive_failures"] or 0) + 1

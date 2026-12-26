@@ -1,5 +1,8 @@
 # Repository audit — Bharat Rail 3D (Traintrack)
 
+> **Historical audit:** this report describes an earlier branch and code snapshot. Current
+> verified status and the active improvement plan are in `docs/IMPROVEMENT_ROADMAP.md`.
+
 **Branch:** `arena/ce34b217-traintrack` @ `f404b96` · **Date:** 2026-12-25 · **Scope:** whole repo
 (backend, frontend, data pipeline, tests, CI, Docker, docs).
 

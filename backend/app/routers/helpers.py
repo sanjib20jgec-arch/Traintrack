@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 
 from ..auth import require_role
 from ..simulation import TelemetryHub, live_dict
@@ -49,7 +49,7 @@ def get_hub(request: Request) -> TelemetryHub:
 
 
 def require_write_key(request: Request) -> None:
-    """Phase 9/RBAC write protection: requires 'operator' role when auth keys/JWT are configured."""
+    """Require the operator role for writes, including fail-closed production mode."""
     _require_operator(request)
 
 

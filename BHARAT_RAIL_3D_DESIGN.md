@@ -1,5 +1,9 @@
 # Bharat Rail 3D - System Design Document
 
+> **Historical design note (2026-12-26):** this document describes an earlier Cesium/3D and
+> PostgreSQL target architecture. It is retained for context only. The current implementation
+> uses a 2D canvas map and FastAPI + SQLite; see `README.md` and `docs/IMPROVEMENT_ROADMAP.md`.
+
 ## 1. Architecture Overview
 
 ### 1.1 Technology Stack

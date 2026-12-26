@@ -1,5 +1,5 @@
-# Bharat Rail 3D frontend — Next.js production build
-# Build: docker build -t bharat-rail-frontend -f frontend/Dockerfile.frontend frontend
+# TrainTrack frontend — Next.js production build + runtime API/WS proxy
+# Build: docker build -t traintrack-frontend -f frontend/Dockerfile.frontend frontend
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -11,16 +11,23 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
+FROM node:22-alpine AS runtime-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+
 FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/node_modules ./node_modules
+COPY --from=runtime-deps /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
+COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/next.config.mjs ./next.config.mjs
+# server.ts is the actual entrypoint; omitting it makes `npm start` fail.
+COPY --from=builder /app/server.ts ./server.ts
 
-RUN mkdir -p /app/.next/cache && chown -R node:node /app/.next
+RUN mkdir -p /app/.next/cache && chown -R node:node /app
 
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

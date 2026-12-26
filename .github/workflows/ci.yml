@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -12,12 +16,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install backend deps
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install backend dependencies
         working-directory: backend
-        run: pip install -r requirements.txt
-      - name: Backend tests (temp SQLite DB)
+        run: pip install -r requirements-dev.txt
+      - name: Backend tests with coverage
         working-directory: backend
-        run: python -m pytest -q
+        run: python -m pytest -q --cov=app --cov-report=term-missing
+      - name: Backend lint
+        working-directory: backend
+        run: ruff check app scripts tests
+      - name: Runtime dependency audit
+        working-directory: backend
+        run: pip-audit -r requirements.txt
 
   frontend:
     runs-on: ubuntu-latest
@@ -28,15 +40,41 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Install frontend deps
+      - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
       - name: Typecheck
         working-directory: frontend
         run: npm run typecheck
-      - name: Frontend tests (vitest)
+      - name: Frontend lint
+        working-directory: frontend
+        run: npm run lint
+      - name: Frontend tests
         working-directory: frontend
         run: npm test
-      - name: Build (copies Cesium into public/ via prebuild)
+      - name: Production build
         working-directory: frontend
         run: npm run build
+      - name: Full npm audit
+        working-directory: frontend
+        run: npm audit
+      - name: Production npm audit
+        working-directory: frontend
+        run: npm audit --omit=dev
+
+  docker:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build images
+        run: docker compose build
+      - name: Start stack and verify readiness
+        run: |
+          docker compose up -d --wait
+          docker compose exec -T backend python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=5)"
+          docker compose exec -T frontend node -e "fetch('http://127.0.0.1:3000/api/v1/health').then(async r=>{if(!r.ok)throw new Error(await r.text());console.log(await r.text())}).catch(e=>{console.error(e);process.exit(1)})"
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v

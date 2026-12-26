@@ -8,19 +8,20 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from ..auth import require_role as _require_role
 from ..config import settings
-from ..database import db_session
-from ..simulation import TelemetryHub
-from ..tracks import convex_hull
+from ..database import db_session, reference_revision
+from ..simulation import TelemetryHub, is_wire_compatible_train_number
+from ..tracks import convex_hull, is_valid_coordinate
 from .helpers import freshness_counts, get_hub, train_item
 
 router = APIRouter(tags=["network"])
 
-_zones_cache: tuple[tuple[int, int, int], dict] | None = None
-_weather_cache: dict[tuple[float, float], tuple[float, dict]] = {}
+_zones_cache: tuple[str, int, tuple[int, int, int], dict] | None = None
+_weather_cache: dict[tuple[int, str, float, float, str], tuple[float, dict]] = {}
 _WEATHER_TTL_SEC = 300.0
 _STATION_TRAFFIC_TTL_SEC = 60.0
-_station_traffic_cache: tuple[float, list[dict]] | None = None
+_station_traffic_cache: tuple[str, int, float, list[dict]] | None = None
 
 
 @router.get("/overview")
@@ -65,45 +66,67 @@ def overview(hub: TelemetryHub = Depends(get_hub)):
 def zones(hub: TelemetryHub = Depends(get_hub)):
     global _zones_cache
     with db_session() as conn:
+        revision = reference_revision(conn)
         counts = (
             conn.execute("SELECT COUNT(*) FROM railway_zones").fetchone()[0],
             conn.execute("SELECT COUNT(*) FROM stations").fetchone()[0],
             conn.execute("SELECT COUNT(*) FROM trains").fetchone()[0],
         )
-        if _zones_cache is not None and _zones_cache[0] == counts:
-            return _zones_cache[1]
-        zone_rows = conn.execute(
-            "SELECT * FROM railway_zones ORDER BY name").fetchall()
-        out = []
-        for z in zone_rows:
-            divs = conn.execute(
-                "SELECT d.id, d.name, d.code,"
-                " (SELECT COUNT(*) FROM stations s WHERE s.division_id = d.id) AS stations"
-                " FROM railway_divisions d WHERE d.zone_id = ? ORDER BY d.name",
-                (z["id"],),
+        cache_key = (str(settings.db_path), revision, counts)
+        if _zones_cache is not None and _zones_cache[:3] == cache_key:
+            return _zones_cache[3]
+        zone_rows = conn.execute("SELECT * FROM railway_zones ORDER BY name").fetchall()
+        division_rows = conn.execute(
+            "SELECT id, name, code, zone_id FROM railway_divisions ORDER BY zone_id, name"
+        ).fetchall()
+        station_rows = conn.execute(
+            "SELECT zone_id, division_id, latitude, longitude FROM stations"
+        ).fetchall()
+        train_counts = {
+            row["zone_code"]: row["count"]
+            for row in conn.execute(
+                "SELECT zone_code, COUNT(*) AS count FROM trains GROUP BY zone_code"
             ).fetchall()
-            station_count = conn.execute(
-                "SELECT COUNT(*) FROM stations WHERE zone_id = ?", (z["id"],)).fetchone()[0]
-            train_count = conn.execute(
-                "SELECT COUNT(*) FROM trains WHERE zone_code = ?",
-                (z["code"],)).fetchone()[0]
-            # Indicative extent = convex hull of the zone's seeded stations.
-            # Explicitly NOT an official zone boundary polygon.
-            srows = conn.execute(
-                "SELECT latitude, longitude FROM stations WHERE zone_id = ?",
-                (z["id"],),
-            ).fetchall()
-            hull = convex_hull([(r["latitude"], r["longitude"]) for r in srows])
-            extent = [[lng, lat] for lat, lng in hull]
-            out.append({
-                "id": z["id"], "code": z["code"], "name": z["name"],
-                "station_count": station_count, "train_count": train_count,
-                "extent": extent, "extent_kind": "station_hull_indicative",
-                "divisions": [{"id": d["id"], "name": d["name"], "code": d["code"],
-                               "station_count": d["stations"]} for d in divs],
-            })
+        }
+
+    stations_by_zone: dict[int, list[tuple[float, float]]] = defaultdict(list)
+    station_counts_by_zone: Counter[int] = Counter()
+    invalid_station_counts: Counter[int] = Counter()
+    division_station_counts: Counter[int] = Counter()
+    for row in station_rows:
+        if row["zone_id"] is not None:
+            station_counts_by_zone[row["zone_id"]] += 1
+            coordinate = (row["latitude"], row["longitude"])
+            if is_valid_coordinate(coordinate):
+                stations_by_zone[row["zone_id"]].append(coordinate)
+            else:
+                invalid_station_counts[row["zone_id"]] += 1
+        if row["division_id"] is not None:
+            division_station_counts[row["division_id"]] += 1
+    divisions_by_zone: dict[int, list[dict]] = defaultdict(list)
+    for row in division_rows:
+        divisions_by_zone[row["zone_id"]].append({
+            "id": row["id"], "name": row["name"], "code": row["code"],
+            "station_count": division_station_counts[row["id"]],
+        })
+
+    out = []
+    for zone in zone_rows:
+        coordinates = stations_by_zone[zone["id"]]
+        # Indicative extent = convex hull of valid station coordinates, never
+        # an official administrative boundary.
+        hull = convex_hull(coordinates)
+        out.append({
+            "id": zone["id"], "code": zone["code"], "name": zone["name"],
+            "station_count": station_counts_by_zone[zone["id"]],
+            "invalid_station_count": invalid_station_counts[zone["id"]],
+            "train_count": train_counts.get(zone["code"], 0),
+            "extent": [[lng, lat] for lat, lng in hull],
+            "extent_kind": "station_hull_indicative",
+            "divisions": divisions_by_zone[zone["id"]],
+        })
     result = {"zones": out, "total": len(out)}
-    _zones_cache = (counts, result)
+    _zones_cache = (*cache_key, result)
     return result
 
 
@@ -213,25 +236,29 @@ def _network_analytics(items: list[dict], conn) -> dict:
 def analytics(hub: TelemetryHub = Depends(get_hub)):
     global _station_traffic_cache
     now = time.monotonic()
-    if _station_traffic_cache is not None and now - _station_traffic_cache[0] < _STATION_TRAFFIC_TTL_SEC:
-        traffic_items = _station_traffic_cache[1]
-    else:
-        traffic_items = None
     with db_session() as conn:
+        revision = reference_revision(conn)
+        cache_key = (str(settings.db_path), revision)
+        if (_station_traffic_cache is not None
+                and _station_traffic_cache[:2] == cache_key
+                and now - _station_traffic_cache[2] < _STATION_TRAFFIC_TTL_SEC):
+            traffic_items = _station_traffic_cache[3]
+        else:
+            traffic_items = None
         train_rows = conn.execute("SELECT * FROM trains").fetchall()
         if traffic_items is None:
             traffic_rows = conn.execute(
-                "SELECT s.code, s.name, COUNT(ts.id) AS trains"
+                "SELECT s.code, s.name, COUNT(DISTINCT ts.train_number) AS trains"
                 " FROM stations s"
                 " LEFT JOIN train_stops ts ON ts.station_code = s.code"
                 " GROUP BY s.code, s.name"
-                " ORDER BY trains DESC, s.name LIMIT 10"
+                " ORDER BY trains DESC, s.name, s.code LIMIT 10"
             ).fetchall()
             traffic_items = [
                 {"code": r["code"], "name": r["name"], "trains": r["trains"]}
                 for r in traffic_rows
             ]
-            _station_traffic_cache = (now, traffic_items)
+            _station_traffic_cache = (*cache_key, now, traffic_items)
     items = [train_item(r, hub) for r in train_rows]
     with db_session() as conn:
         network_views = _network_analytics(items, conn)
@@ -319,8 +346,10 @@ def weather(
     (BR3D_WEATHER_ENABLED=true) it proxies Open-Meteo current conditions;
     upstream failures surface as 502s, not synthetic data."""
     station_name = None
+    revision: int | None = None
     if station:
         with db_session() as conn:
+            revision = reference_revision(conn)
             row = conn.execute(
                 "SELECT name, latitude, longitude FROM stations WHERE code = ?",
                 (station,),
@@ -337,11 +366,17 @@ def weather(
         return {**base, "status": "unconfigured",
                 "detail": "Weather layer disabled. Set BR3D_WEATHER_ENABLED=true "
                           "(and optionally BR3D_WEATHER_BASE_URL) on the backend."}
-    key = (round(lat, 2), round(lng, 2))
+    if revision is None:
+        with db_session() as conn:
+            revision = reference_revision(conn)
+    # Station identity and exact coordinates are part of the key. Rounded
+    # coordinates alone can make two nearby stations share a payload with the
+    # wrong lat/lng (or station name) after a cache hit.
+    key = (revision, station or "", float(lat), float(lng), settings.weather_base_url)
     now_mono = time.monotonic()
     cached = _weather_cache.get(key)
     if cached is not None and (now_mono - cached[0]) < _WEATHER_TTL_SEC:
-        return {**cached[1], "station": station or None, "station_name": station_name}
+        return {**cached[1], **base}
     try:
         import httpx
 
@@ -397,14 +432,29 @@ def feed_stats(hub: TelemetryHub = Depends(get_hub)):
                 "detail": "Feed not imported yet — run backend/scripts/import_railgrid.py. "
                           "Numbers shown are the verified snapshot counts.",
             }
-        total = conn.execute("SELECT COUNT(*) FROM feed_trains").fetchone()[0]
-        active = conn.execute(
-            "SELECT COUNT(*) FROM feed_trains WHERE train_status = 'ACTIVE'").fetchone()[0]
-        fri_all = conn.execute(
-            "SELECT COUNT(*) FROM feed_trains WHERE operating_days LIKE '%Friday%'").fetchone()[0]
-        fri_active = conn.execute(
-            "SELECT COUNT(*) FROM feed_trains WHERE train_status = 'ACTIVE'"
-            " AND operating_days LIKE '%Friday%'").fetchone()[0]
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(feed_trains)")}
+        wire_incompatible_sql = (
+            "COALESCE(SUM(wire_compatible = 0), 0)" if "wire_compatible" in columns else "0"
+        )
+        stats = conn.execute(
+            "SELECT COUNT(*) AS total,"
+            " COALESCE(SUM(train_status = 'ACTIVE'), 0) AS active,"
+            " COALESCE(SUM(operating_days LIKE '%Friday%'), 0) AS fri_all,"
+            " COALESCE(SUM(train_status = 'ACTIVE' AND operating_days LIKE '%Friday%'), 0) AS fri_active,"
+            f" {wire_incompatible_sql} AS wire_incompatible FROM feed_trains"
+        ).fetchone()
+        total = stats["total"]
+        active = stats["active"]
+        fri_all = stats["fri_all"]
+        fri_active = stats["fri_active"]
+        wire_incompatible = stats["wire_incompatible"]
+        if "wire_compatible" not in columns:
+            # Read-only compatibility check for databases created before the
+            # importer added the flag; never mutate a GET request's database.
+            wire_incompatible = sum(
+                not is_wire_compatible_train_number(row["train_number"])
+                for row in conn.execute("SELECT train_number FROM feed_trains").fetchall()
+            )
         meta = dict(conn.execute("SELECT key, value FROM feed_meta").fetchall()) \
             if conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_meta'").fetchone() else {}
@@ -418,13 +468,12 @@ def feed_stats(hub: TelemetryHub = Depends(get_hub)):
         "active_train_numbers": active,
         "scheduled_friday": fri_all,
         "active_scheduled_friday": fri_active,
+        "wire_compatible_train_services": total - wire_incompatible,
+        "wire_incompatible_train_numbers": wire_incompatible,
         "stations_in_db": stations_in_db,
         "simulated_trains": len(hub.snapshot()),
         "imported_at": meta.get("imported_at"),
     }
-
-
-from ..auth import require_role as _require_role
 
 
 @router.post("/network/ingest", dependencies=[Depends(_require_role("admin"))])

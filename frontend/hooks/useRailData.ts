@@ -15,6 +15,10 @@ export interface RailData {
   zones: ZoneInfo[];
   analytics: Analytics | null;
   feedStats: FeedStats | null;
+  /** True only until the first REST pass has settled. */
+  loading: boolean;
+  /** True when the latest REST pass failed without usable data. */
+  error: boolean;
   /** Names of REST sources that failed on the most recent poll. */
   failed: string[];
   connected: boolean;
@@ -35,14 +39,18 @@ export function useRailData(): RailData {
   const [zones, setZones] = useState<ZoneInfo[]>([]);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [feedStats, setFeedStats] = useState<FeedStats | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
   const [failed, setFailed] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const alive = useRef(true);
   const stationsLoaded = useRef(false);
   const feedStatsLoaded = useRef(false);
+  const firstLoad = useRef(true);
 
   const load = useCallback(async (includeStations = false) => {
+    if (firstLoad.current) setLoading(true);
     try {
       const wantStations = includeStations || !stationsLoaded.current;
       // allSettled semantics: one failing endpoint must not blank the refresh.
@@ -57,6 +65,9 @@ export function useRailData(): RailData {
         feedStats: feedStatsLoaded.current ? Promise.resolve(null) : api.feedStats().catch(() => null),
       });
       if (!alive.current) return;
+      firstLoad.current = false;
+      setLoading(false);
+      setError(false);
       if (values.overview) setOverview(values.overview);
       if (values.trains) setTrains(values.trains.trains);
       if (values.alerts) setAlerts(values.alerts.alerts);
@@ -74,7 +85,12 @@ export function useRailData(): RailData {
       setConnected(Boolean(values.overview || values.trains));
       if (values.overview || values.trains) setLastUpdated(new Date());
     } catch {
-      if (alive.current) setConnected(false);
+      if (alive.current) {
+        firstLoad.current = false;
+        setLoading(false);
+        setError(true);
+        setConnected(false);
+      }
     }
   }, []);
 
@@ -92,6 +108,6 @@ export function useRailData(): RailData {
 
   return {
     overview, trains, stations, alerts, routes, zones, analytics, feedStats,
-    failed, connected, lastUpdated, refresh, refreshAll,
+    loading, error, failed, connected, lastUpdated, refresh, refreshAll,
   };
 }

@@ -13,10 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from import_railgrid import import_dataset  # noqa: E402
 
 from app.database import connect, init_db  # noqa: E402
 from app.main import app  # noqa: E402
-from import_railgrid import import_dataset  # noqa: E402
 
 
 def _fixtures(tmp_path: Path):

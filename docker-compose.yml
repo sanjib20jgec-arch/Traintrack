@@ -1,34 +1,41 @@
-# Bharat Rail 3D — default stack is the DEMO dev runtime
-# (FastAPI + SQLite simulator + Next.js). PostgreSQL/PostGIS and Redis are
-# the production target (see backend/migrations/) and only start with
-# the "prod" profile:  docker compose --profile prod up
+# TrainTrack default single-node DEMO stack.
+# FastAPI is the sole API/telemetry engine; Next.js proxies to it at runtime.
+# PostgreSQL/PostGIS and multi-instance Redis are optional Phase 8 expansion work,
+# not silently advertised as active production capabilities here.
 services:
   backend:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: bharat-rail-3d-backend
+    container_name: traintrack-backend
     restart: unless-stopped
     environment:
-      - ENVIRONMENT=production
+      # Compose is explicitly the open DEMO stack. The backend image itself
+      # defaults to production and fails closed until credentials are supplied.
+      - ENVIRONMENT=development
       - BR3D_DB_PATH=/app/backend/data/br3d_dev.db
+      - BR3D_SINGLE_INSTANCE_LOCK=/tmp/traintrack-singleton.lock
+      # Docker Compose's frontend is the trusted reverse proxy for demo rate limits.
+      - BR3D_TRUSTED_PROXIES=172.16.0.0/12
     ports:
       - "8000:8000"
     volumes:
       - backend_data:/app/backend/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4)"]
       interval: 30s
       timeout: 10s
       retries: 3
+      start_period: 10s
 
   frontend:
     build:
       context: frontend
       dockerfile: Dockerfile.frontend
-    container_name: bharat-rail-3d-frontend
+    container_name: traintrack-frontend
     restart: unless-stopped
     environment:
+      # server.ts reads this at runtime and proxies both REST and WebSocket.
       - NEXT_BACKEND_URL=http://backend:8000
       - NODE_ENV=production
     ports:
@@ -37,44 +44,5 @@ services:
       backend:
         condition: service_healthy
 
-  # Production target (optional): PostgreSQL 16 + PostGIS 3.4
-  db:
-    image: postgis/postgis:16-3.4
-    profiles: ["prod"]
-    container_name: bharat-rail-3d-db
-    restart: unless-stopped
-    environment:
-      - POSTGRES_USER=br3d_user
-      - POSTGRES_PASSWORD=dev_password
-      - POSTGRES_DB=br3d_db
-    volumes:
-      - pg_data:/var/lib/postgresql/data
-      - ./backend/migrations:/docker-entrypoint-initdb.d:ro
-    ports:
-      - "5432:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U br3d_user -d br3d_db"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # Production target (optional): Redis cache/pub-sub
-  redis:
-    image: redis:7-alpine
-    profiles: ["prod"]
-    container_name: bharat-rail-3d-redis
-    restart: unless-stopped
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-
 volumes:
   backend_data:
-  pg_data:
-  redis_data:
