@@ -1,6 +1,6 @@
 # TrainTrack — Detailed Improvement & Execution Roadmap
 
-**Status:** Phase 0 implementation in progress
+**Status:** Phase 1 implemented and verified locally; GitHub Actions and Docker execution remain pending
 
 **Date:** 2026-12-26
 
@@ -36,7 +36,7 @@ A full multi-node PostgreSQL/PostGIS rewrite, a real NTES connection, and a 3D g
 
 ### 2.1 Application capabilities already present
 
-- Next.js 15, React 19, TypeScript, and a custom Node server.
+- Next.js 16, React 19, TypeScript, and a custom Node server.
 - India-only 2D canvas map with pan, zoom, touch gestures, route/station layers, indicative zone hulls, delay heatmap, follow-selected, and reduced-motion handling.
 - FastAPI backend with SQLite/WAL, schema migrations, seed data, and an in-process telemetry hub.
 - Simulated train movement with mean-reverting delay behavior and warm-restart state.
@@ -49,7 +49,7 @@ A full multi-node PostgreSQL/PostGIS rewrite, a real NTES connection, and a 3D g
 - Weather proxy framework, optional authorized-feed reconciliation, RBAC/API-key/JWT helpers, Prometheus metrics, health/readiness endpoints, Dockerfiles, and GitHub Actions.
 - English, Hindi, and Bengali dictionaries, three themes, saved searches, deep links, CSV/JSON export, and a DOM accessibility fallback.
 
-### 2.2 Verification performed for this roadmap
+### 2.2 Initial baseline before remediation
 
 | Check | Verified result |
 |---|---|
@@ -63,9 +63,31 @@ A full multi-node PostgreSQL/PostGIS rewrite, a real NTES connection, and a 3D g
 
 The critical findings are in the development/test dependency chain (`vitest`/`tinypool`). Production findings include the direct `ws` dependency and the `next`/`postcss` chain. These require deliberate upgrades and regression tests, not a blind forced audit fix.
 
+### 2.3 Current execution status
+
+| Phase | Status |
+|---|---|
+| 0 — Runtime/dependencies/deployment | Committed locally as `ec2ab36`; container execution was not available locally. |
+| 1 — Security/observability/CI | Implemented and verified locally; GitHub Actions and Docker execution remain pending. |
+| 2–7 | Not started; execution remains sequential. |
+
+| Current local check | Verified result |
+|---|---|
+| Backend tests / coverage | **61 passed; 81% statement coverage** (Python 3.11 locally) |
+| Backend Ruff / runtime pip audit | **Passed / no known vulnerabilities** |
+| Frontend tests | **29 passed across 5 files** |
+| Frontend lint / typecheck / production build | **Passed** |
+| Full and production-only npm audits | **0 vulnerabilities each** |
+| Production-mode security smoke | **Passed** for headers, fail-closed writes, CORS, and direct/proxied WebSocket origins |
+| Docker build/start | **Not run:** Docker is unavailable in this environment |
+| GitHub Actions workflow | **Added, not executed** |
+
 ---
 
-## 3. Priority findings that must be addressed first
+## 3. Priority findings from the initial baseline
+
+This table preserves the original audit context; it is not a claim that every row remains open.
+Current execution status is recorded in §2.3, and later-phase findings remain tracked below.
 
 | ID | Severity | Finding | Why it matters | Phase |
 |---|---|---|---|---|

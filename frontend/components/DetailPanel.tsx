@@ -203,7 +203,7 @@ export default function DetailPanel(p: Props) {
                 <button className="small-btn" onClick={() => setPlaying((v) => !v)}>{playing ? "Pause" : "Play"}</button>
                 <span className="muted">{pt ? new Date(pt.timestamp).toLocaleTimeString() : ""}{pt ? ` · delay ${pt.delay_minutes ?? "—"}m` : ""}</span>
               </div>
-              <p className="muted">Scrubbing moves this train's marker on the globe.</p>
+              <p className="muted">Scrubbing moves this train&apos;s marker on the globe.</p>
               {session.basis === "recorded" && session.complete === false && (
                 <p className="muted">Only {session.recorded_count ?? session.points.length} recorded point(s) are available; no missing history was invented.</p>
               )}

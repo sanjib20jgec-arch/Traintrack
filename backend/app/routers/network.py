@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from ..auth import require_role as _require_role
 from ..config import settings
 from ..database import db_session
 from ..simulation import TelemetryHub
@@ -422,9 +423,6 @@ def feed_stats(hub: TelemetryHub = Depends(get_hub)):
         "simulated_trains": len(hub.snapshot()),
         "imported_at": meta.get("imported_at"),
     }
-
-
-from ..auth import require_role as _require_role
 
 
 @router.post("/network/ingest", dependencies=[Depends(_require_role("admin"))])

@@ -1,7 +1,8 @@
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import next from "next";
 import {
+  applySecurityHeaders,
   handleBackendRequest,
   parseBackendUrl,
   proxyUpgrade,
@@ -14,13 +15,19 @@ const dev = process.env.NODE_ENV !== "production";
 // bundle or frozen into next.config's build-time rewrites.
 const backend = parseBackendUrl(process.env.NEXT_BACKEND_URL);
 
-function originAllowed(origin: string | undefined): boolean {
-  if (!origin) return true;
+function originAllowed(origin: string | undefined, request: IncomingMessage): boolean {
+  if (!origin) return true; // non-browser clients
   const configured = (process.env.BR3D_WS_ALLOWED_ORIGINS || process.env.BR3D_CORS_ORIGINS || "")
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean);
-  return configured.length === 0 || configured.includes("*") || configured.includes(origin);
+  if (configured.length > 0) return configured.includes("*") || configured.includes(origin);
+  if (dev) return true; // explicit local DEMO mode
+  // Production proxy mode permits only the request's own origin unless an
+  // explicit allowlist was supplied. The backend applies its own policy too.
+  const host = request.headers.host;
+  const protocol = request.headers["x-forwarded-proto"] || "http";
+  return Boolean(host && origin === `${protocol}://${host}`);
 }
 
 function rejectSocket(socket: Duplex, status = "403 Forbidden"): void {
@@ -39,6 +46,7 @@ async function main() {
   const nextUpgradeHandler = app.getUpgradeHandler();
 
   const server = createServer((request, response) => {
+    applySecurityHeaders(response, dev);
     if (handleBackendRequest(request, response, backend)) return;
     handle(request, response);
   });
@@ -54,7 +62,7 @@ async function main() {
       rejectSocket(socket, "503 Service Unavailable");
       return;
     }
-    if (!originAllowed(request.headers.origin)) {
+    if (!originAllowed(request.headers.origin, request)) {
       rejectSocket(socket);
       return;
     }

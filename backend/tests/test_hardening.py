@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.auth import issue_jwt, verify_jwt
@@ -18,9 +18,9 @@ def test_jwt_requires_an_expiry(tmp_path: Path):
     header, payload, signature = token.split(".")
     # A structurally valid signature without exp must not be accepted.
     import base64
-    import json
-    import hmac
     import hashlib
+    import hmac
+    import json
 
     def decode(segment: str):
         return json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))

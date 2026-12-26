@@ -92,6 +92,7 @@ Tests use a temporary SQLite database and do not require running servers.
 
 ```bash
 cd frontend
+npm run lint
 npm run typecheck
 npm test
 npm run build
@@ -122,6 +123,16 @@ All browser API calls are same-origin and proxied to FastAPI:
 
 Write/admin endpoints use the FastAPI authorization configuration. Local demo mode is open;
 production deployments must configure authentication and narrow CORS/origin settings.
+With `BR3D_ENVIRONMENT=production` (or `ENVIRONMENT=production`), writes and admin actions
+are denied when no valid credential is configured. Same-origin WebSocket browsers are allowed
+by default; cross-origin browser origins require `BR3D_WS_ALLOWED_ORIGINS` or a narrow
+`BR3D_CORS_ORIGINS` allowlist. When the Node proxy forwards to FastAPI, configure
+`BR3D_TRUSTED_PROXIES` on the backend with the proxy's IP/network so forwarded same-origin
+headers are trusted only from that proxy.
+
+`/metrics` includes request latency/errors, simulator and WebSocket health, cache hit/miss and
+memory counters, and SQLite database/observation growth gauges. Cache keys and values are not
+exported.
 
 ## Reference data and geometry
 
@@ -146,6 +157,7 @@ Frontend runtime settings:
 - `PORT`: frontend listener port (default `3000`).
 - `BR3D_WS_ALLOWED_ORIGINS` / `BR3D_CORS_ORIGINS`: optional WebSocket origin allowlist.
 - `BR3D_WS_MAX_CONNECTIONS`: proxy connection cap (default `500`).
+- `BR3D_WS_MAX_MESSAGE_BYTES`: backend client-message limit (default `1024` bytes).
 
 Do not put backend secrets in `NEXT_PUBLIC_*` variables; they would be exposed to browsers.
 

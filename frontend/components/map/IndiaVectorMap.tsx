@@ -151,7 +151,7 @@ export default function IndiaVectorMap(p: Props) {
 
   // Latest props in refs for rAF loop & event handlers
   const propsRef = useRef(p);
-  propsRef.current = p;
+  useEffect(() => { propsRef.current = p; }, [p]);
   const renderDirtyRef = useRef(true);
   const renderRequestRef = useRef<() => void>(() => {});
   const reducedMotionRef = useRef(false);

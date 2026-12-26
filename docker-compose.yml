@@ -10,9 +10,13 @@ services:
     container_name: traintrack-backend
     restart: unless-stopped
     environment:
-      - ENVIRONMENT=production
+      # Compose is explicitly the open DEMO stack. The backend image itself
+      # defaults to production and fails closed until credentials are supplied.
+      - ENVIRONMENT=development
       - BR3D_DB_PATH=/app/backend/data/br3d_dev.db
       - BR3D_SINGLE_INSTANCE_LOCK=/tmp/traintrack-singleton.lock
+      # Docker Compose's frontend is the trusted reverse proxy for demo rate limits.
+      - BR3D_TRUSTED_PROXIES=172.16.0.0/12
     ports:
       - "8000:8000"
     volumes:

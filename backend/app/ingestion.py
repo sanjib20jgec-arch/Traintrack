@@ -13,11 +13,10 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from .simulation import LiveTrain
-from .tracks import haversine_km, is_valid_coordinate, nearest_arc_distance
-
 from .anomalies import evaluate_anomaly_alerts  # noqa: F401  (re-exported for callers)
 from .rules import load_rules
+from .simulation import LiveTrain
+from .tracks import haversine_km, is_valid_coordinate, nearest_arc_distance
 
 
 @dataclass
@@ -432,7 +431,7 @@ def poll_authorized_feed(conn: sqlite3.Connection, hub: object) -> int:
             raise ValueError("Feed payload must be a JSON list or {'trains': [...]}")
         applied = apply_feed_observations(conn, hub, records)
         return applied
-    except Exception as exc:
+    except Exception:
         _feed_state["last_failure"] = datetime.now(timezone.utc).isoformat()
         _feed_state["failure_count"] = int(_feed_state["failure_count"] or 0) + 1
         _feed_state["consecutive_failures"] = int(_feed_state["consecutive_failures"] or 0) + 1

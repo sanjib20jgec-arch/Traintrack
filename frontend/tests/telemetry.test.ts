@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeFrames, encodeFrame } from "../lib/telemetry";
+import { decodeFrames, encodeFrame, MAX_TELEMETRY_MESSAGE_BYTES, reconnectDelay } from "../lib/telemetry";
 import { mergeHeadings, mergePositions } from "../lib/positions";
 import type { TrainListItem } from "../lib/types";
 
@@ -24,6 +24,29 @@ describe("binary telemetry frames", () => {
     const frames = decodeFrames(joined.buffer);
     expect(frames.map((f) => f.train_number)).toEqual(["12002", "12621"]);
     expect(decodeFrames(new ArrayBuffer(0))).toEqual([]);
+  });
+
+  it("skips invalid coordinates without losing the next valid frame", () => {
+    const invalid = encodeFrame(1, 72, 100, 0, 0);
+    const valid = encodeFrame(12951, 72.8282, 18.972, 123.45, 42);
+    const joined = new Uint8Array(32);
+    joined.set(new Uint8Array(invalid), 0);
+    joined.set(new Uint8Array(valid), 16);
+    expect(decodeFrames(joined.buffer).map((frame) => frame.train_number)).toEqual(["12951"]);
+  });
+
+  it("bounds telemetry message work", () => {
+    expect(decodeFrames(new ArrayBuffer(MAX_TELEMETRY_MESSAGE_BYTES + 1))).toEqual([]);
+    expect(decodeFrames(encodeFrame(12951, 72.8282, 18.972, 123.45, 42))).toHaveLength(1);
+  });
+});
+
+describe("websocket reconnect backoff", () => {
+  it("uses bounded exponential delays with deterministic jitter", () => {
+    expect(reconnectDelay(1, () => 0.5)).toBe(1000);
+    expect(reconnectDelay(2, () => 0)).toBe(1700);
+    expect(reconnectDelay(6, () => 1)).toBe(34500);
+    expect(reconnectDelay(20, () => 1)).toBe(34500);
   });
 });
 

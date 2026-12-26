@@ -39,6 +39,32 @@ function requestTarget(backend: URL, requestUrl: string): URL {
   return target;
 }
 
+function proxyHeaders(request: IncomingMessage, target: URL) {
+  return {
+    ...request.headers,
+    host: target.host,
+    "x-forwarded-host": request.headers.host || target.host,
+    "x-forwarded-proto": request.headers["x-forwarded-proto"] || "http",
+    "x-forwarded-for": request.headers["x-forwarded-for"] || request.socket.remoteAddress || "",
+  };
+}
+
+/** Browser-facing headers are applied by the Node server for Next responses. */
+export function applySecurityHeaders(response: ServerResponse, dev = false): void {
+  response.setHeader("x-content-type-options", "nosniff");
+  response.setHeader("x-frame-options", "DENY");
+  response.setHeader("referrer-policy", "no-referrer");
+  response.setHeader("permissions-policy", "camera=(), microphone=(), geolocation=()");
+  response.setHeader("strict-transport-security", "max-age=31536000; includeSubDomains");
+  const scriptSrc = dev ? "'self' 'unsafe-inline' 'unsafe-eval'" : "'self' 'unsafe-inline'";
+  response.setHeader(
+    "content-security-policy",
+    `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline'; ` +
+      "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; " +
+      "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  );
+}
+
 function sendJson(response: ServerResponse, status: number, detail: string): void {
   if (response.headersSent) {
     response.destroy();
@@ -66,7 +92,7 @@ export function proxyHttpRequest(
       port: target.port || (target.protocol === "https:" ? 443 : 80),
       path: `${target.pathname}${target.search}`,
       method: request.method,
-      headers: { ...request.headers, host: target.host },
+      headers: proxyHeaders(request, target),
     },
     (proxyResponse) => {
       response.writeHead(proxyResponse.statusCode || 502, proxyResponse.headers);
@@ -115,8 +141,7 @@ export function proxyUpgrade(
     path: `${target.pathname}${target.search}`,
     method: "GET",
     headers: {
-      ...request.headers,
-      host: target.host,
+      ...proxyHeaders(request, target),
       connection: "Upgrade",
       upgrade: "websocket",
     },

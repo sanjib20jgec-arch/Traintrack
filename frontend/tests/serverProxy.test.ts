@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  applySecurityHeaders,
   handleBackendRequest,
   isBackendPath,
   parseBackendUrl,
@@ -48,11 +49,18 @@ describe("runtime backend proxy", () => {
       request.on("data", (chunk) => { body += chunk; });
       request.on("end", () => {
         response.writeHead(201, { "content-type": "application/json", "x-runtime": "fastapi" });
-        response.end(JSON.stringify({ method: request.method, url: request.url, body }));
+        response.end(JSON.stringify({
+          method: request.method,
+          url: request.url,
+          body,
+          forwardedHost: request.headers["x-forwarded-host"],
+          forwardedProto: request.headers["x-forwarded-proto"],
+        }));
       });
     });
     const backendUrl = new URL(await listen(backend));
     const frontend = createServer((request, response) => {
+      applySecurityHeaders(response);
       if (!handleBackendRequest(request, response, backendUrl)) {
         response.writeHead(200);
         response.end("next");
@@ -71,11 +79,31 @@ describe("runtime backend proxy", () => {
       method: "POST",
       url: "/api/v1/trains/?page=2",
       body: "payload",
+      forwardedHost: new URL(frontendUrl).host,
+      forwardedProto: "http",
     });
+  });
+
+  it("returns an honest 502 when the backend connection fails", async () => {
+    const backend = createServer((request) => request.socket.destroy());
+    const backendUrl = new URL(await listen(backend));
+    const frontend = createServer((request, response) => {
+      applySecurityHeaders(response);
+      if (!handleBackendRequest(request, response, backendUrl)) {
+        response.writeHead(200);
+        response.end("next");
+      }
+    });
+    const frontendUrl = await listen(frontend);
+    const response = await fetch(`${frontendUrl}/api/v1/health`);
+    expect(response.status).toBe(502);
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await response.json()).toEqual({ detail: "Backend unavailable" });
   });
 
   it("returns an honest 503 when no backend is configured", async () => {
     const frontend = createServer((request, response) => {
+      applySecurityHeaders(response);
       if (!handleBackendRequest(request, response, null)) {
         response.writeHead(200);
         response.end("next");
@@ -84,6 +112,8 @@ describe("runtime backend proxy", () => {
     const frontendUrl = await listen(frontend);
     const apiResponse = await fetch(`${frontendUrl}/api/v1/health`);
     expect(apiResponse.status).toBe(503);
+    expect(apiResponse.headers.get("x-frame-options")).toBe("DENY");
+    expect(apiResponse.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     expect(await apiResponse.json()).toEqual({
       detail: "Backend proxy is not configured; set NEXT_BACKEND_URL",
     });

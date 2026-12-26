@@ -35,6 +35,15 @@ def test_health(client):
     assert any("simulator" in n for n in names)
 
 
+def test_metrics_expose_cache_and_storage_growth(client):
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    assert "traintrack_cache_hits_total" in response.text
+    assert "traintrack_cache_memory_entries" in response.text
+    assert "traintrack_storage_database_bytes" in response.text
+    assert "traintrack_storage_observation_count" in response.text
+
+
 def test_overview_and_analytics(client):
     ov = client.get("/api/v1/overview").json()
     assert ov["total_trains"] >= 17
@@ -130,6 +139,16 @@ def test_websocket_binary_frames(client):
     assert 12951 in numbers
 
 
+def test_websocket_disconnect_removes_subscriber(client):
+    from app.main import hub
+
+    before = len(hub.subscribers)
+    with client.websocket_connect("/api/v1/stream") as ws:
+        assert len(hub.subscribers) == before + 1
+        assert len(ws.receive_bytes()) >= 16
+    assert len(hub.subscribers) == before
+
+
 def test_zones_have_indicative_extent(client):
     zones = client.get("/api/v1/zones").json()["zones"]
     nr = next(z for z in zones if z["code"] == "NR")
@@ -162,6 +181,21 @@ def test_write_auth_when_key_configured(client, monkeypatch):
     assert ok.status_code == 200
     assert client.post(f"/api/v1/alerts/{ok.json()['id']}/resolve").status_code == 401
     monkeypatch.setattr(settings, "write_api_key", "")
+
+
+def test_production_defaults_closed_without_credentials(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "write_api_key", "")
+    monkeypatch.setattr(settings, "admin_api_key", "")
+    monkeypatch.setattr(settings, "jwt_secret", "")
+    payload = {"reference_type": "train", "reference_id": "12047",
+               "alert_type": "delay", "severity": "low", "title": "Production auth test"}
+    assert client.post("/api/v1/alerts/", json=payload).status_code == 401
+    assert client.get("/api/v1/health").status_code == 200
+    me = client.get("/api/v1/auth/me").json()
+    assert me["enforced"] is True and me["role"] == "viewer"
 
 
 def test_station_division_filter(client):
@@ -412,6 +446,21 @@ def test_rate_limiter_evicts_when_full():
     assert len(lim._buckets) <= 3
 
 
+def test_rate_limit_middleware_returns_retryable_429(client, monkeypatch):
+    import app.cache as cache_module
+    from app import middleware
+    from app.cache import CacheService
+    from app.ratelimit import TokenBucketLimiter
+
+    monkeypatch.setattr(cache_module, "cache", CacheService(""))
+    monkeypatch.setattr(middleware, "limiter", TokenBucketLimiter(capacity=1, refill_per_second=0))
+    assert client.get("/api/v1/health").status_code == 200
+    response = client.get("/api/v1/health")
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "60"
+    assert "Rate limit exceeded" in response.json()["detail"]
+
+
 def test_shift_hhmm_midnight_rollover():
     from app.routers.helpers import shift_hhmm
 
@@ -442,6 +491,11 @@ def test_cache_service_in_memory_ttl():
     assert c.get_json("k1") == {"ok": True}
     c.set_json("k2", {"expired": True}, ttl_seconds=-1.0)
     assert c.get_json("k2") is None
+    snapshot = c.snapshot()
+    assert snapshot["hits"] == 1
+    assert snapshot["misses"] == 1
+    assert snapshot["sets"] == 2
+    assert snapshot["memory_entries"] >= 1
 
 
 def test_rbac_jwt_and_api_keys(client, monkeypatch):

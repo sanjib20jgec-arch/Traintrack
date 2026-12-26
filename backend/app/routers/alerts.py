@@ -62,13 +62,17 @@ def list_alerts(
         where.append("status = ?")
         params.append(status)
     if severity:
-        where.append("severity = ?"); params.append(severity)
+        where.append("severity = ?")
+        params.append(severity)
     if alert_type:
-        where.append("alert_type = ?"); params.append(alert_type)
+        where.append("alert_type = ?")
+        params.append(alert_type)
     if reference_id:
-        where.append("reference_id = ?"); params.append(reference_id)
+        where.append("reference_id = ?")
+        params.append(reference_id)
     if since:
-        where.append("created_at >= ?"); params.append(since)
+        where.append("created_at >= ?")
+        params.append(since)
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     offset = (page - 1) * page_size
     with db_session() as conn:

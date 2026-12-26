@@ -3,17 +3,29 @@ import type {
   StationDetail, TrainDetail, WeatherResponse, ZoneInfo,
 } from "./types";
 
+const API_TIMEOUT_MS = 12_000;
+
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { cache: "no-store", ...init });
-  if (!res.ok) {
-    let detail = `${url} -> ${res.status}`;
-    try {
-      const body = await res.json() as { detail?: string };
-      if (body.detail) detail += `: ${body.detail}`;
-    } catch { /* non-JSON upstream error */ }
-    throw new Error(detail);
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort();
+  if (init?.signal?.aborted) controller.abort();
+  else init?.signal?.addEventListener("abort", forwardAbort, { once: true });
+  const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { cache: "no-store", ...init, signal: controller.signal });
+    if (!res.ok) {
+      let detail = `${url} -> ${res.status}`;
+      try {
+        const body = await res.json() as { detail?: string };
+        if (body.detail) detail += `: ${body.detail}`;
+      } catch { /* non-JSON upstream error */ }
+      throw new Error(detail);
+    }
+    return await res.json() as T;
+  } finally {
+    clearTimeout(timeout);
+    init?.signal?.removeEventListener("abort", forwardAbort);
   }
-  return res.json() as Promise<T>;
 }
 
 export const api = {
@@ -59,26 +71,14 @@ export const api = {
   },
   anomalies: () => getJson<{ counts: Record<string, number>; alerts: RailAlert[]; mode: string }>("/api/v1/anomalies"),
   rules: () => getJson<{ rules: Record<string, number>; defaults: Record<string, number>; mode: string }>("/api/v1/rules"),
-  updateRule: async (key: string, value: number) => {
-    const res = await fetch(`/api/v1/rules/${encodeURIComponent(key)}`, {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, value }),
-    });
-    if (!res.ok) throw new Error(`update rule -> ${res.status}`);
-    return res.json() as Promise<{ updated: string; rules: Record<string, number> }>;
-  },
-  createAlert: async (body: Record<string, string>) => {
-    const res = await fetch("/api/v1/alerts/", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) throw new Error(`create alert -> ${res.status}`);
-    return res.json() as Promise<RailAlert>;
-  },
-  resolveAlert: async (id: number) => {
-    const res = await fetch(`/api/v1/alerts/${id}/resolve`, { method: "POST" });
-    if (!res.ok) throw new Error(`resolve alert -> ${res.status}`);
-    return res.json() as Promise<RailAlert>;
-  },
+  updateRule: (key: string, value: number) => getJson<{ updated: string; rules: Record<string, number> }>(
+    `/api/v1/rules/${encodeURIComponent(key)}`,
+    { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, value }) },
+  ),
+  createAlert: (body: Record<string, string>) => getJson<RailAlert>("/api/v1/alerts/", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }),
+  resolveAlert: (id: number) => getJson<RailAlert>(`/api/v1/alerts/${id}/resolve`, { method: "POST" }),
   routes: () => getJson<{ routes: RouteGeometry[] }>("/api/v1/routes"),
   analytics: () => getJson<Analytics>("/api/v1/analytics"),
   zones: () => getJson<{ zones: ZoneInfo[]; total: number }>("/api/v1/zones"),

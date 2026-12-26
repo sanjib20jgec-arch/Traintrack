@@ -25,7 +25,6 @@ from .simulation import (
     DEVIATION_KM,
     DWELL_MAX_TICKS,
     GHOST_STALL_TICKS,
-    STATION_PROXIMITY_KM,
     TELEPORT_FACTOR,
     TELEPORT_MIN_KM,
     LiveTrain,

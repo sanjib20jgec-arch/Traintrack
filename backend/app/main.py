@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,13 +21,13 @@ from .ingestion import (
     evaluate_anomaly_alerts,
     evaluate_auto_alerts,
     poll_authorized_feed,
-    prune_observations,
     provider_health,
+    prune_observations,
     record_observations,
 )
-from .middleware import RailMiddleware
-from .observability import metrics
 from .logging_config import configure_logging
+from .middleware import RailMiddleware, _trusted_peer
+from .observability import metrics
 from .routers import alerts, network, reports, rules, stations, trains
 from .routers.helpers import freshness_counts
 from .simulation import TelemetryHub
@@ -183,6 +185,31 @@ app.include_router(reports.router, prefix=api)
 app.include_router(network.router, prefix=api)
 
 
+def _storage_stats() -> dict[str, int]:
+    """Read storage growth without creating or modifying the database."""
+    path = settings.db_path
+    size = 0
+    found = False
+    for candidate in (path, path.with_name(path.name + "-wal")):
+        try:
+            size += candidate.stat().st_size
+            found = True
+        except OSError:
+            pass
+    observations = -1
+    if found:
+        try:
+            # Open read-only: scraping metrics must never create a DB or commit.
+            conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+            try:
+                observations = conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+            finally:
+                conn.close()
+        except (OSError, sqlite3.Error, ValueError):
+            observations = -1
+    return {"database_bytes": size if found else -1, "observation_count": observations}
+
+
 def _health() -> dict:
     with contextlib.closing(connect()) as conn:
         train_count = conn.execute("SELECT COUNT(*) FROM trains").fetchone()[0]
@@ -207,7 +234,7 @@ def _health() -> dict:
         },
         "data_freshness": freshness_counts(hub),
         "providers": provider_health(hub.tick_count, hub.last_tick_at, status),
-        "cache": {"backend": cache.backend},
+        "cache": cache.snapshot(),
         "storage": {
             "backend": "sqlite",
             "path": str(settings.db_path),
@@ -215,6 +242,11 @@ def _health() -> dict:
             "postgresql_supported": False,
         },
         "auth": {"enforced": auth_is_enforced()},
+        "security": {
+            "environment": settings.environment,
+            "write_auth_required": settings.writes_require_auth,
+            "cors_origins": settings.cors_origins,
+        },
     }
 
 
@@ -248,12 +280,27 @@ def health_ready(response: Response):
 @app.get("/metrics")
 @app.get("/api/v1/metrics", include_in_schema=False)
 def prometheus_metrics():
+    tick_age = (
+        max(0.0, (datetime.now(timezone.utc) - hub.last_tick_at).total_seconds())
+        if hub.last_tick_at else -1.0
+    )
+    cache_stats = cache.snapshot()
+    storage_stats = _storage_stats()
     return Response(
         metrics.prometheus({
             "simulator_ticks": hub.tick_count,
             "simulator_errors": hub.error_count,
+            "simulator_tick_age_seconds": round(tick_age, 3),
             "websocket_dropped_frames": hub.dropped_frames,
             "websocket_subscribers": len(hub.subscribers),
+            "cache_hits_total": int(cache_stats["hits"]),
+            "cache_misses_total": int(cache_stats["misses"]),
+            "cache_sets_total": int(cache_stats["sets"]),
+            "cache_errors_total": int(cache_stats["errors"]),
+            "cache_memory_entries": int(cache_stats["memory_entries"]),
+            "cache_memory_bytes": int(cache_stats["memory_bytes"]),
+            "storage_database_bytes": storage_stats["database_bytes"],
+            "storage_observation_count": storage_stats["observation_count"],
         }),
         media_type="text/plain; version=0.0.4; charset=utf-8",
     )
@@ -265,11 +312,29 @@ def root():
             "docs": "/docs", "health": "/api/v1/health"}
 
 
-def _ws_origin_allowed(ws: WebSocket) -> bool:
-    """Enforce the optional WebSocket origin allowlist.
+def _origin_parts(value: str) -> tuple[str, str, int] | None:
+    """Return a normalized HTTP origin, rejecting credentials and odd URLs."""
+    try:
+        parsed = urlsplit(value.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        if parsed.username or parsed.password or parsed.path not in {"", "/"}:
+            return None
+        if parsed.query or parsed.fragment:
+            return None
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return parsed.scheme, parsed.hostname.lower(), port
+    except (TypeError, ValueError):
+        return None
 
-    An empty allowlist preserves the local DEMO/proxy setup; production should
-    set BR3D_WS_ALLOWED_ORIGINS (or narrow BR3D_CORS_ORIGINS) explicitly.
+
+def _ws_origin_allowed(ws: WebSocket) -> bool:
+    """Enforce an explicit allowlist, or same-origin browser connections.
+
+    A missing Origin is allowed for non-browser clients. With no allowlist,
+    production still permits the frontend's own origin; cross-origin browser
+    sockets remain closed. Forwarded host/scheme headers are used only from a
+    configured trusted proxy, so clients cannot spoof them to bypass the check.
     """
     origin = ws.headers.get("origin", "").strip()
     if not origin:
@@ -277,7 +342,21 @@ def _ws_origin_allowed(ws: WebSocket) -> bool:
     configured = [x.strip() for x in settings.ws_allowed_origins.split(",") if x.strip()]
     if not configured:
         configured = list(settings.cors_origins)
-    return "*" in configured or origin in configured
+    if "*" in configured or origin in configured:
+        return True
+
+    origin_parts = _origin_parts(origin)
+    if origin_parts is None:
+        return False
+    peer = ws.client.host if ws.client else ""
+    trusted_proxy = _trusted_peer(peer)
+    host = (ws.headers.get("x-forwarded-host") if trusted_proxy else "") or ws.headers.get("host", "")
+    scheme = (ws.headers.get("x-forwarded-proto") if trusted_proxy else "") or ws.url.scheme
+    scheme = scheme.split(",", 1)[0].strip().lower()
+    scheme = {"ws": "http", "wss": "https"}.get(scheme, scheme)
+    host = host.split(",", 1)[0].strip()
+    expected = _origin_parts(f"{scheme}://{host}")
+    return expected is not None and origin_parts == expected
 
 
 async def _ws_sender(ws: WebSocket, queue: asyncio.Queue, initial: bytes) -> None:
@@ -298,8 +377,20 @@ async def _ws_receiver(ws: WebSocket) -> None:
         message = await ws.receive()
         if message["type"] == "websocket.disconnect":
             raise WebSocketDisconnect(message.get("code", 1000))
-        if message["type"] == "websocket.receive" and message.get("text") == "ping":
-            await ws.send_text("pong")
+        if message["type"] != "websocket.receive":
+            continue
+        payload = message.get("bytes")
+        text = message.get("text")
+        size = len(payload) if payload is not None else len((text or "").encode("utf-8"))
+        if size > max(1, settings.ws_max_message_bytes):
+            await ws.close(code=1009, reason="WebSocket message too large")
+            return
+        # The protocol is intentionally one-way telemetry plus a tiny text
+        # keepalive. Reject binary or unexpected text instead of buffering it.
+        if payload is not None or text != "ping":
+            await ws.close(code=1008, reason="Unexpected WebSocket message")
+            return
+        await ws.send_text("pong")
 
 
 @app.websocket("/api/v1/stream")
@@ -314,8 +405,10 @@ async def stream(ws: WebSocket):
         if settings.ws_max_connections > 0 and len(hub.subscribers) >= settings.ws_max_connections:
             await ws.close(code=1013)
             return
-        await ws.accept()
+        # Reserve the slot before the first await so concurrent handshakes
+        # cannot both observe the same available connection count.
         hub.subscribers.add(queue)
+        await ws.accept()
         sender = asyncio.create_task(_ws_sender(ws, queue, hub.encode_all()))
         receiver = asyncio.create_task(_ws_receiver(ws))
         done, _ = await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
