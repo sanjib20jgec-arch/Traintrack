@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..database import db_session
 from ..ingestion import historical_session, replay_at
@@ -41,7 +41,6 @@ def historical(
 @router.get("")
 @router.get("/", include_in_schema=False)
 def list_trains(
-    request: Request,
     search: str = "",
     category: str = "",
     zone: str = "",
@@ -53,52 +52,66 @@ def list_trains(
     page_size: int = Query(50, ge=1, le=500, alias="pageSize"),
     hub: TelemetryHub = Depends(get_hub),
 ):
-    # Static filters belong in SQL; only live status/freshness/sorting need the
-    # in-memory hub. This keeps large imported rosters out of Python loops.
+    # Live values are copied into a tiny per-request temp table. This lets
+    # SQLite own every filter, sort, count, and page without serializing the
+    # full fleet to Python on each dashboard poll.
     where: list[str] = []
-    params: list[str] = []
+    params: list[str | int] = []
     if search:
         pat = f"%{search.lower()}%"
         where.append(
-            "(LOWER(train_number) LIKE ? OR LOWER(train_name) LIKE ?"
-            " OR LOWER(origin_station_code) LIKE ? OR LOWER(destination_station_code) LIKE ?)"
+            "(LOWER(t.train_number) LIKE ? OR LOWER(t.train_name) LIKE ?"
+            " OR LOWER(t.origin_station_code) LIKE ? OR LOWER(t.destination_station_code) LIKE ?)"
         )
         params.extend([pat, pat, pat, pat])
     if category:
-        where.append("LOWER(category) = LOWER(?)")
+        where.append("LOWER(t.category) = LOWER(?)")
         params.append(category)
     if zone:
-        where.append("LOWER(zone_code) = LOWER(?)")
+        where.append("LOWER(t.zone_code) = LOWER(?)")
         params.append(zone)
-    where_sql = " WHERE " + " AND ".join(where) if where else ""
-    with db_session() as conn:
-        rows = conn.execute("SELECT * FROM trains" + where_sql, params).fetchall()
-    items = [train_item(r, hub) for r in rows]
-    if search:
-        s = search.lower()
-        items = [i for i in items if s in i["train_number"].lower()
-                 or s in i["train_name"].lower() or s in i["origin"].lower()
-                 or s in i["destination"].lower()]
-    if category:
-        items = [i for i in items if (i["category"] or "") == category]
-    if zone:
-        items = [i for i in items if (i["zone"] or "") == zone]
     if status:
-        items = [i for i in items if i["status"] == status]
+        where.append("LOWER(COALESCE(ls.status, t.status)) = LOWER(?)")
+        params.append(status)
     if freshness:
-        items = [i for i in items if i["data_freshness"] == freshness]
-    key = {
-        "train_number": lambda i: i["train_number"],
-        "name": lambda i: i["train_name"],
-        "delay": lambda i: i["delay_minutes"],
-        "speed": lambda i: i["speed_kmh"],
-        "progress": lambda i: i["route_progress"],
-    }.get(sort, lambda i: i["train_number"])
-    items.sort(key=key, reverse=(order == "desc"))
-    total = len(items)
-    start = (page - 1) * page_size
-    return {"trains": items[start:start + page_size], "total": total,
-            "page": page, "pageSize": page_size}
+        where.append("LOWER(COALESCE(ls.freshness, 'unknown')) = LOWER(?)")
+        params.append(freshness)
+    where_sql = " WHERE " + " AND ".join(where) if where else ""
+    sort_columns = {
+        "train_number": "t.train_number",
+        "name": "t.train_name",
+        "delay": "COALESCE(ls.delay_minutes, 0)",
+        "speed": "COALESCE(ls.speed_kmh, 0)",
+        "progress": "ROUND(COALESCE(ls.route_progress, 0), 4)",
+    }
+    sort_column = sort_columns.get(sort, "t.train_number")
+    direction = "DESC" if order.lower() == "desc" else "ASC"
+    offset = (page - 1) * page_size
+    with db_session() as conn:
+        conn.execute(
+            "CREATE TEMP TABLE live_train_state ("
+            " train_number TEXT PRIMARY KEY, delay_minutes REAL, speed_kmh REAL,"
+            " route_progress REAL, status TEXT, freshness TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO temp.live_train_state VALUES (?, ?, ?, ?, ?, ?)",
+            [(lt.train_number, lt.delay_minutes, lt.speed_kmh, lt.route_progress,
+              lt.status, lt.freshness) for lt in hub.snapshot()],
+        )
+        from_sql = (
+            " FROM trains t LEFT JOIN temp.live_train_state ls"
+            " ON ls.train_number = t.train_number"
+        )
+        total = conn.execute(
+            "SELECT COUNT(*)" + from_sql + where_sql, params,
+        ).fetchone()[0]
+        rows = conn.execute(
+            "SELECT t.*" + from_sql + where_sql
+            + f" ORDER BY {sort_column} {direction}, t.train_number ASC LIMIT ? OFFSET ?",
+            [*params, page_size, offset],
+        ).fetchall()
+    items = [train_item(r, hub) for r in rows]
+    return {"trains": items, "total": total, "page": page, "pageSize": page_size}
 
 
 @router.get("/{train_number}")

@@ -52,6 +52,8 @@ class Settings:
     jwt_secret: str = os.getenv("BR3D_JWT_SECRET", "").strip()
     observation_retention_hours: float = float(
         os.getenv("BR3D_OBSERVATION_RETENTION_HOURS", "48"))
+    alert_retention_hours: float = float(
+        os.getenv("BR3D_ALERT_RETENTION_HOURS", "720"))
     # Production targets (optional in DEMO mode; SQLite + in-memory remain defaults).
     redis_url: str = os.getenv("BR3D_REDIS_URL", "").strip()
     database_url: str = os.getenv("BR3D_DATABASE_URL", "").strip()

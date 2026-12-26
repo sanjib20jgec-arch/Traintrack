@@ -84,7 +84,7 @@ class RailMiddleware(BaseHTTPMiddleware):
         response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        if path.startswith("/api/"):
+        if path.startswith("/api/") and "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = (
                 "no-cache" if path.startswith("/api/v1/stations") and request.method == "GET" else "no-store"
             )

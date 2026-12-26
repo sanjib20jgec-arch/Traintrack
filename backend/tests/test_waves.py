@@ -34,6 +34,15 @@ def test_route_validation_and_arc_projection():
     assert 0 < nearest_arc_distance(points, (20.0, 70.5)) < cumulative_lengths(points)[-1]
 
 
+def test_non_finite_and_overflow_geometry_is_rejected():
+    from app.tracks import is_valid_coordinate
+
+    assert not is_valid_coordinate((float("nan"), 70.0))
+    assert not is_valid_coordinate((float("inf"), 70.0))
+    assert not is_valid_coordinate((10**10000, 70.0))
+    assert route_geometry_issues([(20.0, 70.0), (float("inf"), 71.0)])
+
+
 def test_schedule_shift_uses_time_of_day_and_reports_day_offset():
     from app.routers.helpers import shift_hhmm, shifted_schedule
 
@@ -111,6 +120,37 @@ def test_historical_session_never_invents_points(tmp_path: Path):
         assert sparse["complete"] is False
         assert len(sparse["points"]) == 1
         assert sparse["points"][0]["lat"] == 20.0
+    finally:
+        conn.close()
+
+
+def test_history_and_replay_are_scoped_to_one_simulation_run(tmp_path: Path):
+    from app.ingestion import historical_session, replay_at
+
+    conn = connect(tmp_path / "run-scoped-history.db")
+    try:
+        init_db(conn)
+        now = datetime.now(timezone.utc)
+        rows = []
+        for run, start, end in (("run-a", 20.0, 22.0), ("run-b", 50.0, 60.0)):
+            rows.extend([
+                ("12951", start, 70.0, (now - timedelta(minutes=1)).isoformat(), run),
+                ("12951", end, 70.0, (now + timedelta(minutes=1)).isoformat(), run),
+            ])
+        conn.executemany(
+            "INSERT INTO observations(train_number, latitude, longitude, observed_at, sim_run_id)"
+            " VALUES (?, ?, ?, ?, ?)", rows,
+        )
+        conn.commit()
+        history = historical_session(conn, None, "12951", 30, "run-a")
+        assert history["basis"] == "recorded"
+        assert {point["lat"] for point in history["points"]} == {20.0, 22.0}
+        replay = replay_at(conn, "12951", now.isoformat(), "run-a")
+        assert replay["basis"] == "recorded"
+        assert replay["points"][0]["lat"] == 21.0
+        missing = replay_at(conn, "12951", now.isoformat(), "missing-run")
+        assert missing["basis"] == "unavailable"
+        assert missing["points"] == []
     finally:
         conn.close()
 

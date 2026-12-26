@@ -224,8 +224,25 @@ def prune_observations(conn: sqlite3.Connection, retention_hours: float) -> int:
             break
         conn.commit()
         total += deleted
-        if total >= 200_000:  # safety valve for pathological loops
+    return total
+
+
+def prune_alerts(conn: sqlite3.Connection, retention_hours: float) -> int:
+    """Prune old resolved alerts in batches; never delete active alerts."""
+    if retention_hours <= 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=float(retention_hours))).isoformat()
+    total = 0
+    while True:
+        cur = conn.execute(
+            "DELETE FROM alerts WHERE id IN ("
+            " SELECT id FROM alerts WHERE status = 'resolved'"
+            " AND datetime(COALESCE(resolved_at, created_at)) < datetime(?) LIMIT 5000)", (cutoff,))
+        deleted = cur.rowcount
+        if deleted == 0:
             break
+        conn.commit()
+        total += deleted
     return total
 
 

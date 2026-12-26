@@ -19,7 +19,7 @@ router = APIRouter(prefix="/stations", tags=["stations"])
 def list_stations(request: Request, response: Response,
                   search: str = "", zone: str = "", division: str = "",
                   page: int = Query(1, ge=1),
-                  page_size: int = Query(50, ge=1, le=10000, alias="pageSize")):
+                  page_size: int = Query(50, ge=1, le=500, alias="pageSize")):
     where: list[str] = []
     params: list[str | int] = []
     if search:
@@ -34,27 +34,30 @@ def list_stations(request: Request, response: Response,
         params.append(division)
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     offset = (page - 1) * page_size
+    # Only join reference tables for filtered counts. The page query uses an
+    # indexed correlated count instead of aggregating every stop on every poll.
+    count_from = " FROM stations s"
+    if zone:
+        count_from += " JOIN railway_zones z ON z.id = s.zone_id"
+    if division:
+        count_from += " JOIN railway_divisions d ON d.id = s.division_id"
     with db_session() as conn:
         total = conn.execute(
-            "SELECT COUNT(*) FROM stations s"
-            " LEFT JOIN railway_zones z ON z.id = s.zone_id"
-            " LEFT JOIN railway_divisions d ON d.id = s.division_id"
-            + where_sql,
-            params,
+            "SELECT COUNT(*)" + count_from + where_sql, params,
         ).fetchone()[0]
         rows = conn.execute(
             "SELECT s.*, z.code AS zone_code, z.name AS zone_name,"
             " d.name AS division_name,"
-            " COALESCE(tc.cnt, 0) AS trains_served"
+            " (SELECT COUNT(DISTINCT ts.train_number) FROM train_stops ts"
+            "  WHERE ts.station_code = s.code) AS trains_served"
             " FROM stations s"
             " LEFT JOIN railway_zones z ON z.id = s.zone_id"
             " LEFT JOIN railway_divisions d ON d.id = s.division_id"
-            " LEFT JOIN (SELECT station_code, COUNT(*) AS cnt FROM train_stops GROUP BY station_code) tc"
-            "   ON tc.station_code = s.code"
             + where_sql
-            + " ORDER BY s.name LIMIT ? OFFSET ?",
+            + " ORDER BY s.name, s.code LIMIT ? OFFSET ?",
             [*params, page_size, offset],
         ).fetchall()
+        revision = conn.execute("PRAGMA user_version").fetchone()[0]
     items = [{
         "code": r["code"], "name": r["name"], "latitude": r["latitude"],
         "longitude": r["longitude"], "zone": r["zone_code"],
@@ -63,13 +66,19 @@ def list_stations(request: Request, response: Response,
         "trains_served": r["trains_served"],
     } for r in rows]
     payload = {"stations": items, "total": total, "page": page, "pageSize": page_size}
-    # The station roster is large and mostly static. A strong ETag lets browsers
-    # and proxies avoid re-downloading it on every five-second dashboard poll.
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    # The roster is mostly static. Include the persistent import revision so a
+    # changed reference snapshot cannot reuse an old browser/proxy entity tag.
+    raw = json.dumps(
+        {"revision": revision, "payload": payload},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
     etag = '"' + hashlib.sha256(raw).hexdigest() + '"'
-    if request.headers.get("if-none-match", "").strip() in {etag, "*"}:
-        return Response(status_code=304, headers={"ETag": etag})
+    cache_control = "public, max-age=15, stale-while-revalidate=30"
+    candidates = {tag.strip() for tag in request.headers.get("if-none-match", "").split(",")}
+    if etag in candidates or f"W/{etag}" in candidates or "*" in candidates:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cache_control})
     response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = cache_control
     return payload
 
 

@@ -42,6 +42,8 @@ def test_metrics_expose_cache_and_storage_growth(client):
     assert "traintrack_cache_memory_entries" in response.text
     assert "traintrack_storage_database_bytes" in response.text
     assert "traintrack_storage_observation_count" in response.text
+    assert "traintrack_storage_alert_count" in response.text
+    assert "traintrack_storage_resolved_alert_count" in response.text
 
 
 def test_overview_and_analytics(client):
@@ -103,6 +105,49 @@ def test_stations(client):
     assert client.get("/api/v1/stations/ZZZZ").status_code == 404
 
 
+def test_station_pages_are_bounded_and_etag_revalidates(client):
+    first = client.get("/api/v1/stations/", params={"page": 1, "pageSize": 500})
+    assert first.status_code == 200
+    assert len(first.json()["stations"]) <= 500
+    etag = first.headers["ETag"]
+    cached = client.get(
+        "/api/v1/stations/", params={"page": 1, "pageSize": 500},
+        headers={"If-None-Match": etag},
+    )
+    assert cached.status_code == 304
+    assert cached.headers["ETag"] == etag
+    second = client.get("/api/v1/stations/", params={"page": 2, "pageSize": 500})
+    assert second.status_code == 200
+    assert not ({row["code"] for row in first.json()["stations"]}
+                & {row["code"] for row in second.json()["stations"]})
+    assert client.get("/api/v1/stations/", params={"pageSize": 501}).status_code == 422
+
+
+def test_train_sql_filters_sorting_and_pagination(client):
+    delayed = client.get("/api/v1/trains/", params={"status": "delayed", "pageSize": 500}).json()
+    assert all(row["status"] == "delayed" for row in delayed["trains"])
+    assert delayed["total"] == len(delayed["trains"])
+    by_zone = client.get("/api/v1/trains/", params={"zone": "wr", "pageSize": 500}).json()
+    assert by_zone["total"] >= 2
+    assert all(row["zone"] == "WR" for row in by_zone["trains"])
+    first = client.get(
+        "/api/v1/trains/", params={"page": 1, "pageSize": 10, "sort": "name"},
+    ).json()
+    second = client.get(
+        "/api/v1/trains/", params={"page": 2, "pageSize": 10, "sort": "name"},
+    ).json()
+    names = [row["train_name"] for row in first["trains"] + second["trains"]]
+    assert names == sorted(names)
+    assert not ({row["train_number"] for row in first["trains"]}
+                & {row["train_number"] for row in second["trains"]})
+    delays = client.get(
+        "/api/v1/trains/", params={"pageSize": 500, "sort": "delay", "order": "desc"},
+    ).json()["trains"]
+    assert [row["delay_minutes"] for row in delays] == sorted(
+        [row["delay_minutes"] for row in delays], reverse=True,
+    )
+
+
 def test_zones_and_routes(client):
     zones = client.get("/api/v1/zones").json()
     assert zones["total"] == 17
@@ -111,6 +156,25 @@ def test_zones_and_routes(client):
     routes = client.get("/api/v1/routes").json()
     assert len(routes["routes"]) >= 17
     assert all(rt["source"] in ("schematic", "mixed", "osm") for rt in routes["routes"])
+
+
+def test_reference_revision_invalidates_zone_cache(client):
+    from app.database import bump_reference_revision, db_session, reference_revision
+
+    before = client.get("/api/v1/zones").json()
+    original = next(zone["name"] for zone in before["zones"] if zone["code"] == "ER")
+    with db_session() as conn:
+        original_revision = reference_revision(conn)
+    try:
+        with db_session() as conn:
+            conn.execute("UPDATE railway_zones SET name = ? WHERE code = 'ER'", (original + " [test]",))
+            bump_reference_revision(conn)
+        after = client.get("/api/v1/zones").json()
+        assert next(zone["name"] for zone in after["zones"] if zone["code"] == "ER") == original + " [test]"
+    finally:
+        with db_session() as conn:
+            conn.execute("UPDATE railway_zones SET name = ? WHERE code = 'ER'", (original,))
+            conn.execute(f"PRAGMA user_version = {original_revision}")
 
 
 def test_alerts_create_dedup_resolve(client):

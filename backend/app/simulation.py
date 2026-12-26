@@ -31,6 +31,16 @@ from .tracks import cumulative_lengths, is_valid_coordinate, position_at
 
 FRAME = struct.Struct(">iiiHH")  # 16 bytes
 
+
+def is_wire_compatible_train_number(value: object) -> bool:
+    """Return whether a non-negative decimal ID fits the int32 wire field."""
+    number = str("" if value is None else value).strip()
+    try:
+        return number.isdigit() and 0 <= int(number) <= 2**31 - 1
+    except (ValueError, OverflowError):
+        return False
+
+
 # --- DEMO delay model -----------------------------------------------------
 # Delays follow a mean-reverting (Ornstein-Uhlenbeck) process measured in
 # minutes of *wall clock*, not per tick: the fleet behaves the same whether
@@ -209,14 +219,11 @@ class TelemetryHub:
             )
         for i, row in enumerate(rows):
             raw_number = str(row["train_number"])
-            try:
-                numeric_number = int(raw_number)
-            except (TypeError, ValueError):
-                continue
-            if not raw_number.isdigit() or not (-(2**31) <= numeric_number <= 2**31 - 1):
+            if not is_wire_compatible_train_number(raw_number):
                 # The 16-byte wire format has an int32 train field. Never emit
                 # a corrupt frame for an invalid imported identifier.
                 continue
+            numeric_number = int(raw_number)
             geo = json.loads(row["geometry_json"])  # [[lng, lat], ...]
             points = [(float(p[1]), float(p[0])) for p in geo]
             cum = cumulative_lengths(points)
@@ -228,10 +235,9 @@ class TelemetryHub:
                 total_km=total,
                 stop_distances=stops_by_train.get(row["train_number"], []),
                 avg_speed_kmh=float(row["avg_speed_kmh"] or 60),
-                # Non-numeric imported codes cannot be represented in the
-                # binary frame. Keep them visible in REST but give them a
-                # deterministic, isolated RNG instead of crashing startup.
-                rng=random.Random((int(row["train_number"]) if str(row["train_number"]).isdigit() else i) * 7919 + i),
+                # Use a deterministic per-service RNG. IDs that cannot be
+                # represented in the binary frame were skipped above.
+                rng=random.Random(numeric_number * 7919 + i),
             )
             # Stagger start positions deterministically along each route.
             lt.progress_km = total * ((i * 37 % 100) / 100.0) * 0.92

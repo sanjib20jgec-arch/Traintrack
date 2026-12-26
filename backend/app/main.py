@@ -22,6 +22,7 @@ from .ingestion import (
     evaluate_auto_alerts,
     poll_authorized_feed,
     provider_health,
+    prune_alerts,
     prune_observations,
     record_observations,
 )
@@ -96,6 +97,7 @@ async def simulator_loop() -> None:
                         if settings.hub_state_enabled:
                             hub.save_state(conn)
                         prune_observations(conn, settings.observation_retention_hours)
+                        prune_alerts(conn, settings.alert_retention_hours)
             payload = hub.encode_all()
             cache.publish_bytes("telemetry:frames", payload)
             await hub.broadcast(payload)
@@ -196,18 +198,27 @@ def _storage_stats() -> dict[str, int]:
             found = True
         except OSError:
             pass
-    observations = -1
+    observations = alert_count = resolved_alert_count = -1
     if found:
         try:
             # Open read-only: scraping metrics must never create a DB or commit.
             conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
             try:
                 observations = conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+                alert_count = conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
+                resolved_alert_count = conn.execute(
+                    "SELECT COUNT(*) FROM alerts WHERE status = 'resolved'"
+                ).fetchone()[0]
             finally:
                 conn.close()
         except (OSError, sqlite3.Error, ValueError):
-            observations = -1
-    return {"database_bytes": size if found else -1, "observation_count": observations}
+            observations = alert_count = resolved_alert_count = -1
+    return {
+        "database_bytes": size if found else -1,
+        "observation_count": observations,
+        "alert_count": alert_count,
+        "resolved_alert_count": resolved_alert_count,
+    }
 
 
 def _health() -> dict:
@@ -301,6 +312,8 @@ def prometheus_metrics():
             "cache_memory_bytes": int(cache_stats["memory_bytes"]),
             "storage_database_bytes": storage_stats["database_bytes"],
             "storage_observation_count": storage_stats["observation_count"],
+            "storage_alert_count": storage_stats["alert_count"],
+            "storage_resolved_alert_count": storage_stats["resolved_alert_count"],
         }),
         media_type="text/plain; version=0.0.4; charset=utf-8",
     )

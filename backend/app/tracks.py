@@ -182,7 +182,7 @@ def is_valid_coordinate(point: Point) -> bool:
     """Finite coordinates inside the deliberately broad India railway bbox."""
     try:
         lat, lng = float(point[0]), float(point[1])
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         return False
     return math.isfinite(lat) and math.isfinite(lng) and point_in_india(lat, lng)
 
