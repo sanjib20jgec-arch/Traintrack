@@ -1,22 +1,26 @@
-"""Provider registry/health + simulated observation archive.
+"""Provider registry/health + observation archive.
 
-The only active provider is the local DEMO simulator (clearly labelled).
-The NTES provider is registered but disabled/unconfigured: no authorized
-feed is configured, endpoints are unreachable from this environment, and
-the requirements forbid scraping undocumented/protected services.
+The local DEMO simulator is the default provider. An explicitly configured,
+authorized feed can activate a separate live snapshot; undocumented or
+protected services are never scraped.
 """
 from __future__ import annotations
 
+import logging
 import math
+import random
 import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from .anomalies import evaluate_anomaly_alerts  # noqa: F401  (re-exported for callers)
 from .rules import load_rules
-from .simulation import LiveTrain
+from .simulation import LiveTrain, is_wire_compatible_train_number
 from .tracks import haversine_km, is_valid_coordinate, nearest_arc_distance
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -48,22 +52,47 @@ _feed_state: dict[str, object] = {
     # Circuit breaker for the authorized-feed poller.
     "consecutive_failures": 0,
     "circuit_open_until": 0.0,
+    "last_error_type": None,
 }
 
 
+def reset_feed_state() -> None:
+    """Clear process-global poll history when a new application lifespan starts."""
+    _feed_state.update({
+        "last_successful_fetch": None,
+        "last_failure": None,
+        "success_count": 0,
+        "failure_count": 0,
+        "consecutive_failures": 0,
+        "circuit_open_until": 0.0,
+        "last_error_type": None,
+        "reconciliation_conflicts": 0,
+    })
+
+
 def provider_health(
-    hub_tick_count: int, last_tick_at: datetime | None, status: str = "healthy"
+    hub_tick_count: int,
+    last_tick_at: datetime | None,
+    status: str = "healthy",
+    live_mode: bool = False,
 ) -> list[dict]:
     from .config import settings
 
     out = []
     for p in PROVIDERS:
         if p.kind == "simulated" and p.is_active:
-            out.append({
-                "name": p.name, "kind": p.kind, "status": status,
-                "is_active": True, "base_url": p.base_url,
-                "detail": f"{hub_tick_count} ticks broadcast ({status})",
-            })
+            if live_mode:
+                out.append({
+                    "name": p.name, "kind": p.kind, "status": "standby",
+                    "is_active": False, "base_url": p.base_url,
+                    "detail": "Standby while the authorized feed is active",
+                })
+            else:
+                out.append({
+                    "name": p.name, "kind": p.kind, "status": status,
+                    "is_active": True, "base_url": p.base_url,
+                    "detail": f"{hub_tick_count} ticks broadcast ({status})",
+                })
         elif p.kind == "authorized-feed":
             configured = bool(settings.ntes_feed_url)
             if not configured:
@@ -75,13 +104,20 @@ def provider_health(
             else:
                 fails = int(_feed_state["failure_count"] or 0)
                 succs = int(_feed_state["success_count"] or 0)
-                feed_status = "healthy" if succs > 0 and fails == 0 else ("degraded" if succs > 0 else "unhealthy")
+                feed_status = authorized_feed_status() if succs > 0 else "unhealthy"
+                detail = f"success={succs}, failures={fails}"
+                if not live_mode:
+                    detail += "; configured, waiting for a valid snapshot"
+                if _feed_state.get("last_error_type"):
+                    detail += f"; last error={_feed_state['last_error_type']}"
                 out.append({
                     "name": p.name, "kind": p.kind, "status": feed_status,
-                    "is_active": True, "base_url": settings.ntes_feed_url,
-                    "detail": f"success={succs}, failures={fails}",
+                    # Do not echo query strings or other possible credentials.
+                    "is_active": live_mode, "base_url": None,
+                    "detail": detail,
                     "last_successful_fetch": _feed_state["last_successful_fetch"],
                     "last_failure": _feed_state["last_failure"],
+                    "last_error_type": _feed_state.get("last_error_type"),
                 })
         elif p.kind == "weather":
             out.append({
@@ -92,6 +128,33 @@ def provider_health(
                            else "Disabled by default; set BR3D_WEATHER_ENABLED=true to enable."),
             })
     return out
+
+
+def authorized_feed_status() -> str:
+    """Derive live health from actual feed freshness and recent failures."""
+    from .config import settings
+
+    raw = _feed_state.get("last_successful_fetch")
+    if not raw:
+        return "unhealthy"
+    try:
+        last = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return "unhealthy"
+    age = max(0.0, (datetime.now(timezone.utc) - last.astimezone(timezone.utc)).total_seconds())
+    poll_window = max(3.0 * float(settings.ntes_poll_seconds), 1.0)
+    failures = int(_feed_state.get("consecutive_failures") or 0)
+    circuit_open = time.monotonic() < float(_feed_state.get("circuit_open_until") or 0.0)
+    if (age <= max(poll_window, float(settings.health_degraded_seconds))
+            and not circuit_open):
+        # A recent valid snapshot remains useful through an isolated failed
+        # refresh; an open circuit or stale snapshot is the stronger signal.
+        return "healthy"
+    if age <= max(poll_window, float(settings.health_unhealthy_seconds)) or failures:
+        return "degraded"
+    return "unhealthy"
 
 
 def record_observations(
@@ -108,8 +171,12 @@ def record_observations(
 
 
 def historical_session(
-    conn: sqlite3.Connection, lt: LiveTrain | None, train_number: str, minutes: int,
+    conn: sqlite3.Connection,
+    lt: LiveTrain | None,
+    train_number: str,
+    minutes: int,
     sim_run_id: str | None = None,
+    source: str | None = None,
 ) -> dict:
     """Return only observations actually present in the archive.
 
@@ -125,10 +192,14 @@ def historical_session(
     if sim_run_id:
         run_filter = " AND sim_run_id = ?"
         params.append(sim_run_id)
+    source_filter = ""
+    if source:
+        source_filter = " AND source = ?"
+        params.append(source)
     rows = conn.execute(
         "SELECT latitude, longitude, speed_kmh, heading, delay_minutes, observed_at"
-        " FROM observations WHERE train_number = ? AND observed_at >= ?" + run_filter
-        + " ORDER BY observed_at ASC", params,
+        " FROM observations WHERE train_number = ? AND observed_at >= ?"
+        + run_filter + source_filter + " ORDER BY observed_at ASC", params,
     ).fetchall()
     points = [
         {"lat": r["latitude"], "lng": r["longitude"], "speed_kmh": r["speed_kmh"],
@@ -151,7 +222,11 @@ def historical_session(
 
 
 def replay_at(
-    conn: sqlite3.Connection, train_number: str, at: str, sim_run_id: str | None = None
+    conn: sqlite3.Connection,
+    train_number: str,
+    at: str,
+    sim_run_id: str | None = None,
+    source: str | None = None,
 ) -> dict:
     """Scrub to an ISO timestamp using recorded observations only.
 
@@ -172,12 +247,16 @@ def replay_at(
     if sim_run_id:
         run_filter = " AND sim_run_id = ?"
         params.append(sim_run_id)
+    source_filter = ""
+    if source:
+        source_filter = " AND source = ?"
+        params.append(source)
     # A small window on either side is enough to interpolate; the retention
     # prune remains the upper bound on how far back a user can scrub.
     rows = conn.execute(
         "SELECT latitude, longitude, speed_kmh, heading, delay_minutes, observed_at"
-        " FROM observations WHERE train_number = ? AND observed_at >= ?" + run_filter
-        + " ORDER BY observed_at DESC LIMIT 5000", params,
+        " FROM observations WHERE train_number = ? AND observed_at >= ?"
+        + run_filter + source_filter + " ORDER BY observed_at DESC LIMIT 5000", params,
     ).fetchall()
     rows = list(reversed(rows))
     if not rows:
@@ -265,6 +344,8 @@ def evaluate_auto_alerts(conn: sqlite3.Connection, trains: list[LiveTrain]) -> i
 
     changed = 0
     for lt in trains:
+        if "delay_minutes" in lt.telemetry_missing:
+            continue
         existing = active_by_train.get(lt.train_number)
         if lt.delay_minutes >= warning:
             severity = "critical" if lt.delay_minutes >= critical else "high"
@@ -339,70 +420,305 @@ def _record_provider_reconciliation(
         )
 
 
+def _ensure_feed_train_row(conn: sqlite3.Connection, rec: dict, number: str) -> None:
+    """Create minimal reference metadata for a previously unknown feed train.
+
+    The row makes the train visible to the existing REST APIs. Unknown route,
+    station, and category fields stay explicit instead of being invented.
+    """
+    def text(keys: tuple[str, ...], default: str = "", limit: int = 200) -> str:
+        for key in keys:
+            value = rec.get(key)
+            if value is not None and str(value).strip():
+                return str(value).strip()[:limit]
+        return default
+
+    try:
+        average_speed = float(rec.get("avg_speed_kmh", 60))
+        if not math.isfinite(average_speed):
+            average_speed = 60.0
+    except (TypeError, ValueError, OverflowError):
+        average_speed = 60.0
+    average_speed = max(0.0, min(500.0, average_speed))
+    conn.execute(
+        "INSERT OR IGNORE INTO trains "
+        "(train_number, train_name, category, origin_station_code, destination_station_code,"
+        " zone_code, avg_speed_kmh, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'active')",
+        (
+            number,
+            text(("train_name", "name"), f"Unknown train {number}"),
+            text(("category",), "unknown", 80),
+            text(("origin_station_code", "origin", "src"), "UNK", 20),
+            text(("destination_station_code", "destination", "dest"), "UNK", 20),
+            text(("zone_code", "zone"), "") or None,
+            average_speed,
+        ),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO route_geometry(train_number, geometry_json, source)"
+        " VALUES (?, '[]', 'authorized-feed')",
+        (number,),
+    )
+
+
+def _new_feed_train(
+    hub: object,
+    number: str,
+    lat: float,
+    lng: float,
+    speed: float,
+    heading: float,
+    delay: float,
+    observed_at: datetime,
+    *,
+    template: LiveTrain | None = None,
+    telemetry_missing: set[str] | None = None,
+    timestamp_source: str = "observation",
+) -> LiveTrain:
+    """Build a new feed-only train from reference geometry, never DEMO telemetry.
+
+    A fresh object is important: the previous snapshot may still be referenced
+    by a REST response or WebSocket sender while this snapshot is being built.
+    """
+    if template is None:
+        template = hub.trains.get(number)  # type: ignore[attr-defined]
+        if template is None:
+            template = getattr(hub, "feed_trains", {}).get(number)
+    points = list(template.points) if template is not None else []
+    cum = list(template.cum) if template is not None else []
+    total = float(template.total_km) if template is not None else 0.0
+    progress = nearest_arc_distance(points, (lat, lng)) if points else 0.0
+    return LiveTrain(
+        train_number=number,
+        points=points,
+        cum=cum,
+        total_km=total,
+        stop_distances=list(template.stop_distances) if template is not None else [],
+        progress_km=progress,
+        speed_kmh=speed,
+        # Average speed is reference metadata, not a substitute for a missing
+        # measured speed. Missing measured fields are tracked separately.
+        avg_speed_kmh=float(template.avg_speed_kmh) if template is not None else 60.0,
+        heading=heading,
+        lat=lat,
+        lng=lng,
+        delay_minutes=delay,
+        last_seen=observed_at,
+        prev_lat=lat,
+        prev_lng=lng,
+        rng=random.Random(0),
+        source="authorized-feed",
+        telemetry_missing=set(telemetry_missing or ()),
+        timestamp_source=timestamp_source,
+    )
+
+
+def _complete_snapshot(records: list[dict]) -> bool:
+    """Validate every record before any reference row or snapshot is changed.
+
+    Live counts describe the complete response, so silently omitting a bad
+    record would under-count the fleet. Optional telemetry may be unknown, but
+    identity, position, numeric values, and any supplied timestamp must be valid.
+    """
+    if not records:
+        return False
+    seen: set[str] = set()
+    for rec in records:
+        if not isinstance(rec, dict):
+            return False
+        number = str(rec.get("train_number") or "").strip()
+        if not is_wire_compatible_train_number(number) or number in seen:
+            return False
+        seen.add(number)
+        if any(rec.get(key) is None or (
+            isinstance(rec.get(key), str) and not rec[key].strip()
+        ) for key in ("lat", "lng")):
+            return False
+        try:
+            lat, lng = float(rec["lat"]), float(rec["lng"])
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not is_valid_coordinate((lat, lng)):
+            return False
+        for key in ("speed_kmh", "heading", "delay_minutes"):
+            raw = rec.get(key)
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
+                continue
+            try:
+                if not math.isfinite(float(raw)):
+                    return False
+            except (TypeError, ValueError, OverflowError):
+                return False
+        observed = rec.get("observed_at")
+        if observed is not None and not (
+            isinstance(observed, str) and not observed.strip()
+        ):
+            try:
+                datetime.fromisoformat(str(observed).replace("Z", "+00:00"))
+            except (ValueError, AttributeError):
+                return False
+    return True
+
+
 def apply_feed_observations(
     conn: sqlite3.Connection,
     hub: object,
     records: list[dict],
     source: str = "authorized-feed",
+    activate: bool = False,
 ) -> int:
-    """Normalize and apply authorized feed observations to the TelemetryHub and archive."""
+    """Normalize and archive authorized observations.
+
+    Activation is a complete-snapshot operation. Every activated record must
+    contain its own coordinates and timestamp semantics; no coordinate, speed,
+    heading, or delay is inherited from the DEMO simulator. Optional telemetry
+    that is absent is represented as unknown in API/binary output. The previous
+    snapshot remains untouched until the new snapshot has been committed.
+    """
+    if activate and not _complete_snapshot(records):
+        # Do not publish a partial snapshot or create reference rows for a
+        # response that cannot be represented as a complete live count.
+        return 0
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.isoformat()
     applied = 0
     obs_rows: list[tuple] = []
+    seen: set[str] = set()
+    if not hasattr(hub, "feed_trains"):
+        hub.feed_trains = {}  # type: ignore[attr-defined]
+    old_feed: dict[str, LiveTrain] = hub.feed_trains  # type: ignore[attr-defined]
+    next_feed: dict[str, LiveTrain] = {}
+
     for rec in records:
         if not isinstance(rec, dict):
             continue
         num = str(rec.get("train_number") or "").strip()
-        if not num:
+        if not is_wire_compatible_train_number(num) or num in seen:
             continue
-        lt = hub.get(num)  # type: ignore[attr-defined]
-        if lt is None:
+        existing = old_feed.get(num) if activate else hub.get(num)  # type: ignore[attr-defined]
+        sim_template = hub.trains.get(num)  # type: ignore[attr-defined]
+        if existing is None and not activate:
+            # Legacy reconciliation callers never created unknown trains.
             continue
-        try:
-            lat = float(rec.get("lat", lt.lat))
-            lng = float(rec.get("lng", lt.lng))
-            speed = float(rec.get("speed_kmh", lt.speed_kmh))
-            heading = float(rec.get("heading", lt.heading))
-            delay = float(rec.get("delay_minutes", lt.delay_minutes))
-        except (TypeError, ValueError, OverflowError):
-            continue
+
+        missing: set[str] = set()
+        if activate:
+            # In particular, do not use sim_template.lat/lng here. A feed record
+            # without coordinates is incomplete, not a reason to borrow a DEMO
+            # position and relabel it as authorized live telemetry.
+            if any(rec.get(key) is None or (
+                isinstance(rec.get(key), str) and not rec[key].strip()
+            ) for key in ("lat", "lng")):
+                continue
+            try:
+                lat = float(rec["lat"])
+                lng = float(rec["lng"])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            values: dict[str, float] = {}
+            valid_optional = True
+            for key in ("speed_kmh", "heading", "delay_minutes"):
+                raw = rec.get(key)
+                if raw is None or (isinstance(raw, str) and not raw.strip()):
+                    missing.add(key)
+                    values[key] = 0.0
+                    continue
+                try:
+                    values[key] = float(raw)
+                except (TypeError, ValueError, OverflowError):
+                    valid_optional = False
+                    break
+            if not valid_optional:
+                continue
+            speed = values["speed_kmh"]
+            heading = values["heading"]
+            delay = values["delay_minutes"]
+        else:
+            # Preserve the old reconciliation API's partial-update behavior,
+            # but only fall back to an existing observation, never a template.
+            if existing is None:
+                continue
+            try:
+                lat = float(rec.get("lat", existing.lat))
+                lng = float(rec.get("lng", existing.lng))
+                speed = float(rec.get("speed_kmh", existing.speed_kmh))
+                heading = float(rec.get("heading", existing.heading))
+                delay = float(rec.get("delay_minutes", existing.delay_minutes))
+            except (TypeError, ValueError, OverflowError):
+                continue
+
         if not all(math.isfinite(v) for v in (lat, lng, speed, heading, delay)):
             continue
         if not is_valid_coordinate((lat, lng)):
             continue
+
         observed_raw = rec.get("observed_at")
-        if observed_raw:
+        timestamp_source = "observation"
+        if observed_raw is None or (
+            isinstance(observed_raw, str) and not observed_raw.strip()
+        ):
+            observed_dt = now_dt
+            observed_iso = now_iso
+            # A fetch timestamp is useful for diagnostics, but it is not an
+            # upstream observation timestamp and must not claim freshness.
+            timestamp_source = "ingestion"
+        else:
             try:
                 observed_dt = datetime.fromisoformat(str(observed_raw).replace("Z", "+00:00"))
                 if observed_dt.tzinfo is None:
                     observed_dt = observed_dt.replace(tzinfo=timezone.utc)
-                observed_iso = observed_dt.astimezone(timezone.utc).isoformat()
+                observed_dt = observed_dt.astimezone(timezone.utc)
+                observed_iso = observed_dt.isoformat()
             except (ValueError, AttributeError):
-                # Do not let a malformed upstream timestamp poison replay or
-                # make a future observation look like it arrived just now.
+                # A malformed upstream timestamp must not look like a fresh
+                # observation or poison replay.
                 continue
+
+        if activate:
+            _ensure_feed_train_row(conn, rec, num)
+            # Reconciliation is only against the simulator reference train,
+            # never against the previous authorized snapshot.
+            if sim_template is not None and "delay_minutes" not in missing:
+                _record_provider_reconciliation(
+                    conn, sim_template, lat, lng, delay, source,
+                )
+            lt = _new_feed_train(
+                hub, num, lat, lng, speed, heading, delay, observed_dt,
+                template=sim_template or existing,
+                telemetry_missing=missing,
+                timestamp_source=timestamp_source,
+            )
+            next_feed[num] = lt
         else:
-            observed_iso = now_iso
-        _record_provider_reconciliation(conn, lt, lat, lng, delay, source)
-        # Keep the previous position for teleport/deviation detection and keep
-        # progress on the same route-arc basis as the REST ETA calculations.
-        lt.prev_lat, lt.prev_lng = lt.lat, lt.lng
-        lt.prev_progress_km = lt.progress_km
-        lt.prev_delay_minutes = lt.delay_minutes
+            lt = existing
+            lt.prev_lat, lt.prev_lng = lt.lat, lt.lng
+            lt.prev_progress_km = lt.progress_km
+            lt.prev_delay_minutes = lt.delay_minutes
+            lt.telemetry_missing = set()
+            if lt.source == "authorized-feed":
+                lt.timestamp_source = timestamp_source
+
+        lt.wrapped = False
         lt.lat, lt.lng = lat, lng
         lt.speed_kmh = max(0.0, min(500.0, speed))
         lt.heading = heading % 360.0
         lt.delay_minutes = max(-5.0, min(300.0, delay))
         if lt.points:
             lt.progress_km = nearest_arc_distance(lt.points, (lat, lng))
-        lt.last_seen = now_dt
+        lt.last_seen = observed_dt if activate else now_dt
+        if activate:
+            lt.source = source
         obs_rows.append((
-            num, lt.lat, lt.lng, round(lt.speed_kmh, 1), round(lt.heading, 1),
-            int(lt.delay_minutes), observed_iso, source,
-            getattr(hub, "sim_run_id", None),
+            num, lt.lat, lt.lng,
+            None if "speed_kmh" in missing else round(lt.speed_kmh, 1),
+            None if "heading" in missing else round(lt.heading, 1),
+            None if "delay_minutes" in missing else int(lt.delay_minutes),
+            observed_iso, source,
+            None if activate else getattr(hub, "sim_run_id", None),
         ))
+        seen.add(num)
         applied += 1
+
     if obs_rows:
         conn.executemany(
             "INSERT INTO observations(train_number, latitude, longitude, speed_kmh, heading,"
@@ -410,15 +726,42 @@ def apply_feed_observations(
             obs_rows,
         )
         conn.commit()
-    _feed_state["last_successful_fetch"] = now_iso
-    _feed_state["success_count"] = int(_feed_state["success_count"] or 0) + 1
-    _feed_state["consecutive_failures"] = 0
+    if activate and seen:
+        # Publish only a fully validated, newly built dictionary. Empty or
+        # wholly invalid responses never reach this branch.
+        replace = getattr(hub, "replace_feed_snapshot", None)
+        if callable(replace):
+            replace(next_feed, now_dt)
+        else:  # small test-double compatibility
+            hub.feed_trains = next_feed  # type: ignore[attr-defined]
+            hub.live_mode = True  # type: ignore[attr-defined]
+            hub.last_feed_at = now_dt  # type: ignore[attr-defined]
+    if not activate or seen:
+        _feed_state["last_successful_fetch"] = now_iso
+        _feed_state["success_count"] = int(_feed_state["success_count"] or 0) + 1
+        _feed_state["consecutive_failures"] = 0
     return applied
 
 
 def feed_breaker_open() -> bool:
     """True if the circuit breaker is currently open (feed calls should back off)."""
     return time.monotonic() < float(_feed_state["circuit_open_until"] or 0.0)
+
+
+def feed_state_snapshot() -> dict:
+    """Return operational feed state without credentials or upstream payloads."""
+    from .config import settings
+
+    return {
+        "configured": bool(settings.ntes_feed_url),
+        "last_successful_fetch": _feed_state.get("last_successful_fetch"),
+        "last_failure": _feed_state.get("last_failure"),
+        "success_count": int(_feed_state.get("success_count") or 0),
+        "failure_count": int(_feed_state.get("failure_count") or 0),
+        "consecutive_failures": int(_feed_state.get("consecutive_failures") or 0),
+        "circuit_open": feed_breaker_open(),
+        "last_error_type": _feed_state.get("last_error_type"),
+    }
 
 
 def poll_authorized_feed(conn: sqlite3.Connection, hub: object) -> int:
@@ -440,18 +783,37 @@ def poll_authorized_feed(conn: sqlite3.Connection, hub: object) -> int:
     try:
         import httpx
 
-        resp = httpx.get(settings.ntes_feed_url, headers=headers, timeout=8.0)
+        parsed = urlsplit(settings.ntes_feed_url)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username or parsed.password):
+            raise ValueError("Authorized feed URL must be HTTP(S) without embedded credentials")
+        timeout = max(0.1, float(getattr(settings, "feed_timeout_seconds", 8.0)))
+        max_records = max(1, int(getattr(settings, "feed_max_records", 50000)))
+        resp = httpx.get(settings.ntes_feed_url, headers=headers, timeout=timeout)
         resp.raise_for_status()
         body = resp.json()
         records = body.get("trains", body) if isinstance(body, dict) else body
         if not isinstance(records, list):
             raise ValueError("Feed payload must be a JSON list or {'trains': [...]}")
-        applied = apply_feed_observations(conn, hub, records)
+        if not records:
+            raise ValueError("Feed returned an empty train snapshot")
+        if len(records) > max_records:
+            raise ValueError(f"Feed snapshot exceeds the {max_records}-record limit")
+        applied = apply_feed_observations(conn, hub, records, activate=True)
+        if applied == 0:
+            raise ValueError("Feed contained no valid train observations")
+        _feed_state["last_error_type"] = None
+        _feed_state["circuit_open_until"] = 0.0
         return applied
-    except Exception:
+    except Exception as exc:
+        # Keep credentials and upstream URLs out of health/log payloads. The
+        # exception type is enough for operators to diagnose configuration vs
+        # transport/validation failures without leaking a bearer token.
         _feed_state["last_failure"] = datetime.now(timezone.utc).isoformat()
+        _feed_state["last_error_type"] = type(exc).__name__
         _feed_state["failure_count"] = int(_feed_state["failure_count"] or 0) + 1
         _feed_state["consecutive_failures"] = int(_feed_state["consecutive_failures"] or 0) + 1
         if int(_feed_state["consecutive_failures"]) >= settings.feed_max_failures:
             _feed_state["circuit_open_until"] = time.monotonic() + settings.feed_cooldown_seconds
+        log.warning("authorized feed poll failed (%s)", type(exc).__name__)
         return 0

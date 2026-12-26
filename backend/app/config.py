@@ -61,6 +61,8 @@ class Settings:
     ntes_feed_url: str = os.getenv("BR3D_NTES_FEED_URL", "").strip()
     ntes_api_key: str = os.getenv("BR3D_NTES_API_KEY", "").strip()
     ntes_poll_seconds: float = float(os.getenv("BR3D_NTES_POLL_SECONDS", "120"))
+    feed_timeout_seconds: float = float(os.getenv("BR3D_FEED_TIMEOUT_SECONDS", "8"))
+    feed_max_records: int = int(os.getenv("BR3D_FEED_MAX_RECORDS", "50000"))
 
     # --- W1: resilience / supervision knobs ---
     # Single-instance guard: when set, refuse to start if another process

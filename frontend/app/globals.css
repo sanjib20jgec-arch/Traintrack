@@ -33,6 +33,7 @@ input, select { font: inherit; }
   background: #451a03; color: #fdba74; border: 1px solid #9a3412;
   padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .06em;
 }
+.demo-badge.live-badge { background: #052e16; color: #86efac; border-color: #15803d; }
 .conn-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); display: inline-block; }
 .conn-dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
 .spacer { flex: 1; }

@@ -11,7 +11,7 @@ from ..simulation import TelemetryHub, live_dict
 _require_operator = require_role("operator")
 
 
-def shifted_schedule(hhmm: str | None, delay_minutes: int) -> tuple[str | None, int]:
+def shifted_schedule(hhmm: str | None, delay_minutes: int | None) -> tuple[str | None, int]:
     """Shift an HH:MM schedule string by `delay_minutes`.
 
     Returns (display_string, day_offset) where day_offset is the number of
@@ -20,6 +20,10 @@ def shifted_schedule(hhmm: str | None, delay_minutes: int) -> tuple[str | None, 
     delayed 180 min no longer reads as *before* its scheduled time.
     """
     if not hhmm:
+        return None, 0
+    # An unknown delay cannot produce a trustworthy estimated time. Keep the
+    # scheduled field separate and return an explicit unavailable estimate.
+    if delay_minutes is None:
         return None, 0
     # Schedule fields in the reference data are time-of-day values, not full
     # timestamps. Do arithmetic on minutes instead of anchoring them to an
@@ -36,7 +40,7 @@ def shifted_schedule(hhmm: str | None, delay_minutes: int) -> tuple[str | None, 
     return f"{minute_of_day // 60:02d}:{minute_of_day % 60:02d}", day_offset
 
 
-def shift_hhmm(hhmm: str | None, delay_minutes: int) -> str | None:
+def shift_hhmm(hhmm: str | None, delay_minutes: int | None) -> str | None:
     """Shift an HH:MM schedule string by `delay_minutes`, appending +Nd on day rollover."""
     out, day_offset = shifted_schedule(hhmm, delay_minutes)
     if out is None or day_offset == 0:
@@ -70,9 +74,14 @@ def train_item(row: sqlite3.Row, hub: TelemetryHub) -> dict:
         item["train_number"] = row["train_number"]
     else:
         item.update({
-            "current_location": None, "speed_kmh": 0, "heading": 0,
-            "delay_minutes": 0, "route_progress": 0, "progress_km": 0,
+            "current_location": None,
+            "speed_kmh": None if hub.live_mode else 0,
+            "heading": None if hub.live_mode else 0,
+            "delay_minutes": None if hub.live_mode else 0,
+            "route_progress": 0, "progress_km": 0,
             "total_km": 0, "data_freshness": "unknown", "last_updated": None,
+            "status": "unknown" if hub.live_mode else row["status"],
+            "source": "authorized-feed" if hub.live_mode else "simulator",
         })
     return item
 
@@ -82,3 +91,25 @@ def freshness_counts(hub: TelemetryHub) -> dict:
     for lt in hub.snapshot():
         counts[lt.freshness] = counts.get(lt.freshness, 0) + 1
     return counts
+
+
+def delay_summary(items: list[dict]) -> dict:
+    """Summarize only observed delays; unknown is never treated as on-time."""
+    delays = [
+        float(item["delay_minutes"])
+        for item in items
+        if isinstance(item.get("delay_minutes"), (int, float))
+        and not isinstance(item.get("delay_minutes"), bool)
+    ]
+    return {
+        "average_delay_minutes": (
+            round(sum(delays) / len(delays), 1) if delays else None
+        ),
+        "max_delay_minutes": max(delays) if delays else None,
+        "on_time_pct": (
+            round(100.0 * sum(delay <= 15 for delay in delays) / len(delays), 1)
+            if delays else None
+        ),
+        "delay_known_count": len(delays),
+        "delay_unknown_count": len(items) - len(delays),
+    }

@@ -97,7 +97,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
   const headings = useMemo(
     () => mergeHeadings(data.trains, telemetry.live), [data.trains, telemetry.live]);
   const delays = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, number | null>();
     for (const t of data.trains) map.set(t.train_number, t.delay_minutes);
     telemetry.live.forEach((f, n) => map.set(n, f.delay_minutes));
     return map;
@@ -201,6 +201,9 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
     : trainDetail;
 
   const ov = data.overview;
+  const liveMode = Boolean(ov?.mode.toUpperCase().startsWith("LIVE"));
+  const pendingMode = Boolean(ov?.mode.toUpperCase().startsWith("PENDING"));
+  const feedMode = liveMode || pendingMode;
   const layer = (k: keyof MapSettings, labelKey: string, hintKey?: string) => (
     <label className="layer-row">
       <input type="checkbox" data-autofocus={k === "routes" ? true : undefined} checked={Boolean(settings[k])} onChange={() => toggle(k)} />
@@ -216,7 +219,8 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
     setRulesOpen((value) => !value);
   };
   const locale = language === "en" ? "en-IN" : language;
-  const number = (value: number) => value.toLocaleString(locale);
+  const number = (value: number | null | undefined) =>
+    value === null || value === undefined ? "—" : value.toLocaleString(locale);
   const ruleFields: [string, string][] = [
     ["delay_warning_min", "delayWarningMin"],
     ["delay_critical_min", "delayCriticalMin"],
@@ -228,8 +232,10 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
     <div className="app-shell">
       <header className="topbar">
         <h1><span aria-hidden="true">🛤 </span>{t("appTitle")}</h1>
-        <span className="demo-badge">{t("demoBadge")}</span>
-        <span className="sub">{t("subtitle")}</span>
+        <span className={liveMode ? "demo-badge live-badge" : pendingMode ? "demo-badge pending-badge" : "demo-badge"}>
+          {liveMode ? t("liveBadge") : pendingMode ? t("pendingBadge") : t("demoBadge")}
+        </span>
+        <span className="sub">{liveMode ? t("liveSubtitle") : pendingMode ? t("pendingSubtitle") : t("subtitle")}</span>
         <button type="button" className="small-btn" onClick={shareView}>{t("shareView")}</button>
         <button type="button" className="small-btn" onClick={toggleRules} aria-expanded={rulesOpen} aria-controls="alert-rules-panel" aria-haspopup="dialog">{t("alertRules")}</button>
         <a className="small-btn" href={api.exportUrl("csv")} download>{t("exportCsv")}</a>
@@ -248,7 +254,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
           <span className={`conn-dot${data.connected ? " on" : ""}`} aria-hidden="true" /> REST{" "}
           <span className={`conn-dot${telemetry.connected ? " on" : ""}`} aria-hidden="true" /> WS
         </span>
-        {ov && <span className="stat-chip">{t("overviewStats", { total: number(ov.total_trains), onTime: ov.on_time_pct, average: ov.average_delay_minutes })}</span>}
+        {ov && <span className="stat-chip">{t("overviewStats", { total: number(ov.total_trains), onTime: number(ov.on_time_pct), average: number(ov.average_delay_minutes) })}</span>}
         {data.feedStats?.available && (
           <span className="stat-chip" title={t("realNetworkTitle", { snapshot: data.feedStats.snapshot })}>
             {t("realNetwork", { services: number(data.feedStats.train_services), stations: number(data.feedStats.railgrid_station_codes) })}
@@ -296,6 +302,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
           analytics={data.analytics}
           streamStale={telemetry.stale || !telemetry.connected}
           loading={data.loading}
+          liveMode={feedMode}
           search={search} setSearch={setSearch} filterQuery={debouncedSearch}
           statusFilter={statusFilter} setStatusFilter={setStatusFilter}
           zoneFilter={zoneFilter} setZoneFilter={setZoneFilter}
@@ -365,6 +372,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
 
         <DetailPanel
           train={shownTrain} station={stationDetail} overview={ov} loading={data.loading}
+          liveMode={feedMode}
           autoPlayReplay={Boolean(initialAutoPlayReplay && selectedTrain === initialTrain)}
           onClose={closeDetail} onSelectStation={selectStation}
           onReplay={setReplayPosition} onRaisedAlert={data.refresh}

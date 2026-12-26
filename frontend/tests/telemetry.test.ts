@@ -15,6 +15,19 @@ describe("binary telemetry frames", () => {
     expect(frames[0].delay_minutes).toBe(42);
   });
 
+  it("preserves negative delay values across the wire codec", () => {
+    const frames = decodeFrames(encodeFrame(12951, 72.8282, 18.972, 123.45, -5));
+    expect(frames).toHaveLength(1);
+    expect(frames[0].delay_minutes).toBe(-5);
+  });
+
+  it("keeps missing authorized telemetry unknown instead of zero", () => {
+    const frames = decodeFrames(encodeFrame(99999, 78, 25, null, null));
+    expect(frames).toHaveLength(1);
+    expect(frames[0].heading).toBeNull();
+    expect(frames[0].delay_minutes).toBeNull();
+  });
+
   it("decodes concatenated frames and ignores a partial tail", () => {
     const a = encodeFrame(12002, 77.2167, 28.6448, 90, 0);
     const b = encodeFrame(12621, 80.2707, 13.0826, 359.99, 7);
@@ -64,5 +77,10 @@ describe("position merging (WS preferred over REST)", () => {
   it("mergeHeadings prefers live frames", () => {
     const live = new Map([["12951", { train_number: "12951", lat: 21, lng: 74, heading: 33, delay_minutes: 5 }]]);
     expect(mergeHeadings(trains, live).get("12951")).toBe(33);
+  });
+
+  it("does not leave an older heading looking current after an unknown live value", () => {
+    const live = new Map([["12951", { train_number: "12951", lat: 21, lng: 74, heading: null, delay_minutes: null }]]);
+    expect(mergeHeadings(trains, live).get("12951")).toBeNull();
   });
 });

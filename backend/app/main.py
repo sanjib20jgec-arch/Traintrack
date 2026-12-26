@@ -18,13 +18,16 @@ from .cache import cache
 from .config import settings
 from .database import connect, init_db, seed_if_empty
 from .ingestion import (
+    authorized_feed_status,
     evaluate_anomaly_alerts,
     evaluate_auto_alerts,
+    feed_state_snapshot,
     poll_authorized_feed,
     provider_health,
     prune_alerts,
     prune_observations,
     record_observations,
+    reset_feed_state,
 )
 from .logging_config import configure_logging
 from .middleware import RailMiddleware, _trusted_peer
@@ -87,7 +90,7 @@ async def simulator_loop() -> None:
             # older test doubles that require a positional argument still work.
             hub.tick(None)  # measured-dt: advances by real elapsed time
             dt_min = hub.last_dt_min
-            if hub.tick_count % 3 == 0:
+            if not hub.live_mode and hub.tick_count % 3 == 0:
                 snapshot = hub.snapshot()
                 with contextlib.closing(connect()) as conn:
                     record_observations(conn, snapshot, hub.sim_run_id)
@@ -123,17 +126,28 @@ async def feed_poll_loop() -> None:
     if not settings.ntes_feed_url:
         return
     while True:
-        await asyncio.sleep(settings.ntes_poll_seconds)
         try:
+            # Fetch immediately at startup; waiting one full poll interval
+            # would leave a live-configured dashboard empty for two minutes.
             await asyncio.to_thread(_poll_feed_once)
         except Exception:  # pragma: no cover - defensive
             log.exception("feed poll failed")
+        await asyncio.sleep(max(1.0, settings.ntes_poll_seconds))
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
     acquire_singleton_lock()
+    # A configured feed opts into live mode; otherwise always restore the
+    # original DEMO behavior (including across repeated test lifespans).
+    # Poll counters are process-global, so do not leak a previous lifespan's
+    # successful fetch into this hub's health response.
+    reset_feed_state()
+    with hub.lock:
+        hub.live_mode = bool(settings.ntes_feed_url)
+        hub.feed_trains = {}
+        hub.last_feed_at = None
     conn = connect()
     try:
         init_db(conn)
@@ -222,16 +236,32 @@ def _storage_stats() -> dict[str, int]:
 
 
 def _health() -> dict:
-    with contextlib.closing(connect()) as conn:
-        train_count = conn.execute("SELECT COUNT(*) FROM trains").fetchone()[0]
-    status = hub.simulator_status(settings.tick_seconds)
+    live = hub.live_mode
+    pending = hub.feed_pending
+    # Feed-created reference rows must not inflate a later DEMO count after a
+    # restart. Other reference-only rows retain their existing DEMO semantics.
+    if live:
+        train_count = len(hub.snapshot())
+    else:
+        with contextlib.closing(connect()) as conn:
+            train_count = conn.execute(
+                "SELECT COUNT(*) FROM trains t WHERE NOT EXISTS ("
+                " SELECT 1 FROM route_geometry g WHERE g.train_number = t.train_number"
+                " AND g.source = 'authorized-feed')"
+            ).fetchone()[0]
+    simulator_status = hub.simulator_status(settings.tick_seconds)
+    status = authorized_feed_status() if live else simulator_status
     return {
         "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "mode": "DEMO (simulated telemetry — not a live NTES feed)",
+        "mode": (
+            "PENDING (authorized feed configured; waiting for a valid snapshot)" if pending
+            else "LIVE (authorized NTES/CRIS feed)" if live
+            else "DEMO (simulated telemetry — not a live NTES feed)"
+        ),
         "trains": train_count,
         "simulator": {
-            "status": status,
+            "status": "standby" if live else simulator_status,
             "ticks": hub.tick_count,
             "last_tick_at": hub.last_tick_at.isoformat() if hub.last_tick_at else None,
             "tick_seconds": settings.tick_seconds,
@@ -244,7 +274,8 @@ def _health() -> dict:
             "sim_run_id": hub.sim_run_id,
         },
         "data_freshness": freshness_counts(hub),
-        "providers": provider_health(hub.tick_count, hub.last_tick_at, status),
+        "feed": feed_state_snapshot(),
+        "providers": provider_health(hub.tick_count, hub.last_tick_at, status, live_mode=live),
         "cache": cache.snapshot(),
         "storage": {
             "backend": "sqlite",
@@ -269,9 +300,11 @@ def auth_me(request: Request):
 @app.get("/api/v1/health")
 @app.get("/health")
 def health(response: Response):
-    """Liveness probe: `status` comes from the simulator's last tick age, and
-    an `unhealthy` result returns 503 so container health checks / restarts
-    react to a stalled telemetry loop instead of reporting green forever."""
+    """Report simulator health in DEMO mode or feed freshness in live mode.
+
+    An `unhealthy` result returns 503 so container health checks react to a
+    stalled telemetry source instead of reporting green forever.
+    """
     body = _health()
     if body["status"] == "unhealthy":
         response.status_code = 503
@@ -280,12 +313,15 @@ def health(response: Response):
 
 @app.get("/api/v1/health/ready")
 def health_ready(response: Response):
-    """Readiness probe: 503 unless the simulator is currently broadcasting.
-    Tighter than /health so an orchestrator restarts a wedged instance sooner."""
+    """Readiness requires a healthy simulator or a fresh authorized feed."""
     body = _health()
     if body["status"] != "healthy":
         response.status_code = 503
-    return {"status": body["status"], "simulator": body["simulator"]}
+    return {
+        "status": body["status"], "mode": body["mode"], "trains": body["trains"],
+        "data_freshness": body["data_freshness"], "feed": body["feed"],
+        "simulator": body["simulator"],
+    }
 
 
 @app.get("/metrics")
@@ -297,6 +333,7 @@ def prometheus_metrics():
     )
     cache_stats = cache.snapshot()
     storage_stats = _storage_stats()
+    feed_state = feed_state_snapshot()
     return Response(
         metrics.prometheus({
             "simulator_ticks": hub.tick_count,
@@ -304,6 +341,10 @@ def prometheus_metrics():
             "simulator_tick_age_seconds": round(tick_age, 3),
             "websocket_dropped_frames": hub.dropped_frames,
             "websocket_subscribers": len(hub.subscribers),
+            "feed_success_total": feed_state["success_count"],
+            "feed_failure_total": feed_state["failure_count"],
+            "feed_consecutive_failures": feed_state["consecutive_failures"],
+            "feed_circuit_open": int(feed_state["circuit_open"]),
             "cache_hits_total": int(cache_stats["hits"]),
             "cache_misses_total": int(cache_stats["misses"]),
             "cache_sets_total": int(cache_stats["sets"]),
@@ -321,7 +362,13 @@ def prometheus_metrics():
 
 @app.get("/")
 def root():
-    return {"service": "Bharat Rail 3D API", "mode": "DEMO (simulated telemetry)",
+    mode = (
+        "PENDING (authorized feed configured; waiting for a valid snapshot)"
+        if hub.feed_pending else
+        "LIVE (authorized NTES/CRIS feed)" if hub.live_mode else
+        "DEMO (simulated telemetry)"
+    )
+    return {"service": "Bharat Rail 3D API", "mode": mode,
             "docs": "/docs", "health": "/api/v1/health"}
 
 

@@ -13,11 +13,11 @@ from ..config import settings
 from ..database import db_session, reference_revision
 from ..simulation import TelemetryHub, is_wire_compatible_train_number
 from ..tracks import convex_hull, is_valid_coordinate
-from .helpers import freshness_counts, get_hub, train_item
+from .helpers import delay_summary, freshness_counts, get_hub, train_item
 
 router = APIRouter(tags=["network"])
 
-_zones_cache: tuple[str, int, tuple[int, int, int], dict] | None = None
+_zones_cache: tuple[str, int, object, dict] | None = None
 _weather_cache: dict[tuple[int, str, float, float, str], tuple[float, dict]] = {}
 _WEATHER_TTL_SEC = 300.0
 _STATION_TRAFFIC_TTL_SEC = 60.0
@@ -30,10 +30,19 @@ def overview(hub: TelemetryHub = Depends(get_hub)):
         zones = conn.execute("SELECT COUNT(*) FROM railway_zones").fetchone()[0]
         divisions = conn.execute("SELECT COUNT(*) FROM railway_divisions").fetchone()[0]
         stations = conn.execute("SELECT COUNT(*) FROM stations").fetchone()[0]
-        train_rows = conn.execute("SELECT * FROM trains").fetchall()
+        train_rows = conn.execute(
+            "SELECT t.*, g.source AS geometry_source FROM trains t"
+            " LEFT JOIN route_geometry g ON g.train_number = t.train_number"
+        ).fetchall()
+        if hub.live_mode:
+            active_ids = {lt.train_number for lt in hub.snapshot()}
+            train_rows = [r for r in train_rows if r["train_number"] in active_ids]
+        else:
+            train_rows = [
+                r for r in train_rows if r["geometry_source"] != "authorized-feed"
+            ]
     items = [train_item(r, hub) for r in train_rows]
-    delays = [i["delay_minutes"] for i in items]
-    on_time = [i for i in items if i["delay_minutes"] <= 15]
+    summary = delay_summary(items)
     zone_breakdown = []
     by_zone: dict[str, list[dict]] = defaultdict(list)
     for i in items:
@@ -43,22 +52,28 @@ def overview(hub: TelemetryHub = Depends(get_hub)):
             "code": code, "trains": len(group),
             "running": sum(1 for g in group if g["status"] == "running"),
             "delayed": sum(1 for g in group if g["status"] == "delayed"),
-            "avg_delay_minutes": round(
-                sum(g["delay_minutes"] for g in group) / len(group), 1) if group else 0,
+            "avg_delay_minutes": delay_summary(group)["average_delay_minutes"],
         })
     return {
         "total_trains": len(items),
         "running_trains": sum(1 for i in items if i["status"] == "running"),
         "delayed_trains": sum(1 for i in items if i["status"] == "delayed"),
-        "average_delay_minutes": round(sum(delays) / len(delays), 1) if delays else 0,
-        "max_delay_minutes": max(delays) if delays else 0,
-        "on_time_pct": round(100.0 * len(on_time) / len(items), 1) if items else 100.0,
+        "average_delay_minutes": summary["average_delay_minutes"],
+        "max_delay_minutes": summary["max_delay_minutes"],
+        "on_time_pct": summary["on_time_pct"],
+        "delay_known_count": summary["delay_known_count"],
+        "delay_unknown_count": summary["delay_unknown_count"],
         "total_stations": stations, "total_zones": zones,
         "total_divisions": divisions,
         "data_freshness": freshness_counts(hub),
         "zone_breakdown": zone_breakdown,
         "anomaly_counts": dict(hub.anomaly_counts),
-        "mode": "DEMO (simulated telemetry)",
+        "mode": (
+            "PENDING (authorized feed configured; waiting for a valid snapshot)"
+            if hub.feed_pending else
+            "LIVE (authorized NTES/CRIS feed)" if hub.live_mode
+            else "DEMO (simulated telemetry)"
+        ),
     }
 
 
@@ -67,10 +82,18 @@ def zones(hub: TelemetryHub = Depends(get_hub)):
     global _zones_cache
     with db_session() as conn:
         revision = reference_revision(conn)
+        active_ids = (
+            tuple(sorted(lt.train_number for lt in hub.snapshot())) if hub.live_mode else ()
+        )
+        demo_train_count = 0 if hub.live_mode else conn.execute(
+            "SELECT COUNT(*) FROM trains t WHERE NOT EXISTS ("
+            " SELECT 1 FROM route_geometry g WHERE g.train_number = t.train_number"
+            " AND g.source = 'authorized-feed')"
+        ).fetchone()[0]
         counts = (
             conn.execute("SELECT COUNT(*) FROM railway_zones").fetchone()[0],
             conn.execute("SELECT COUNT(*) FROM stations").fetchone()[0],
-            conn.execute("SELECT COUNT(*) FROM trains").fetchone()[0],
+            active_ids if hub.live_mode else demo_train_count,
         )
         cache_key = (str(settings.db_path), revision, counts)
         if _zones_cache is not None and _zones_cache[:3] == cache_key:
@@ -82,12 +105,23 @@ def zones(hub: TelemetryHub = Depends(get_hub)):
         station_rows = conn.execute(
             "SELECT zone_id, division_id, latitude, longitude FROM stations"
         ).fetchall()
-        train_counts = {
-            row["zone_code"]: row["count"]
-            for row in conn.execute(
-                "SELECT zone_code, COUNT(*) AS count FROM trains GROUP BY zone_code"
-            ).fetchall()
-        }
+        if hub.live_mode:
+            active_set = set(active_ids)
+            train_rows = conn.execute("SELECT train_number, zone_code FROM trains").fetchall()
+            train_counts = Counter(
+                row["zone_code"] for row in train_rows
+                if row["train_number"] in active_set and row["zone_code"]
+            )
+        else:
+            train_counts = {
+                row["zone_code"]: row["count"]
+                for row in conn.execute(
+                    "SELECT t.zone_code, COUNT(*) AS count FROM trains t"
+                    " WHERE NOT EXISTS (SELECT 1 FROM route_geometry g"
+                    " WHERE g.train_number = t.train_number AND g.source = 'authorized-feed')"
+                    " GROUP BY t.zone_code"
+                ).fetchall()
+            }
 
     stations_by_zone: dict[int, list[tuple[float, float]]] = defaultdict(list)
     station_counts_by_zone: Counter[int] = Counter()
@@ -131,13 +165,18 @@ def zones(hub: TelemetryHub = Depends(get_hub)):
 
 
 @router.get("/routes")
-def routes():
+def routes(hub: TelemetryHub = Depends(get_hub)):
     with db_session() as conn:
         rows = conn.execute(
             "SELECT t.train_number, t.train_name, t.category, g.geometry_json, g.source"
             " FROM trains t JOIN route_geometry g ON g.train_number = t.train_number"
             " ORDER BY t.train_number"
         ).fetchall()
+        if hub.live_mode:
+            active_ids = {lt.train_number for lt in hub.snapshot()}
+            rows = [row for row in rows if row["train_number"] in active_ids]
+        else:
+            rows = [row for row in rows if row["source"] != "authorized-feed"]
     return {
         "routes": [
             {"train_number": r["train_number"], "train_name": r["train_name"],
@@ -148,39 +187,50 @@ def routes():
     }
 
 
-def _network_analytics(items: list[dict], conn) -> dict:
+def _network_analytics(items: list[dict], conn, live_mode: bool = False) -> dict:
     """Pure-ish network views over live train state and recorded observations."""
     corridors: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for item in items:
         corridors[(item.get("origin") or "?", item.get("destination") or "?")].append(item)
     corridor_rows = []
     for (origin, destination), group in corridors.items():
-        delays = [float(g.get("delay_minutes") or 0) for g in group]
+        summary = delay_summary(group)
         corridor_rows.append({
             "origin": origin, "destination": destination, "trains": len(group),
-            "average_delay_minutes": round(sum(delays) / len(delays), 1),
-            "max_delay_minutes": round(max(delays), 1),
-            "on_time_pct": round(100.0 * sum(d <= 15 for d in delays) / len(delays), 1),
+            "average_delay_minutes": summary["average_delay_minutes"],
+            "max_delay_minutes": summary["max_delay_minutes"],
+            "on_time_pct": summary["on_time_pct"],
+            "delay_known_count": summary["delay_known_count"],
         })
-    corridor_rows.sort(key=lambda r: (-r["average_delay_minutes"], r["origin"], r["destination"]))
+    corridor_rows.sort(key=lambda r: (
+        r["average_delay_minutes"] is None,
+        -(r["average_delay_minutes"] or 0), r["origin"], r["destination"],
+    ))
 
     # Join the live delay to each scheduled stop to find actual bottlenecks,
     # rather than confusing a busy station with a delayed one.
     stop_rows = conn.execute("SELECT station_code, train_number FROM train_stops").fetchall()
     by_train = {str(i["train_number"]): i for i in items}
-    station_stats: dict[str, dict] = defaultdict(lambda: {"trains": 0, "delayed": 0, "delay_sum": 0.0})
+    station_stats: dict[str, dict] = defaultdict(
+        lambda: {"trains": 0, "delayed": 0, "delay_sum": 0.0, "delay_known": 0}
+    )
     for row in stop_rows:
         item = by_train.get(str(row["train_number"]))
         if item is None:
             continue
         stat = station_stats[str(row["station_code"])]
-        delay = float(item.get("delay_minutes") or 0)
         stat["trains"] += 1
-        stat["delay_sum"] += delay
-        stat["delayed"] += int(delay >= 30)
+        raw_delay = item.get("delay_minutes")
+        if isinstance(raw_delay, (int, float)) and not isinstance(raw_delay, bool):
+            stat["delay_sum"] += float(raw_delay)
+            stat["delay_known"] += 1
+            stat["delayed"] += int(raw_delay >= 30)
     bottlenecks = [
         {"code": code, "trains": s["trains"], "delayed_trains": s["delayed"],
-         "average_delay_minutes": round(s["delay_sum"] / s["trains"], 1)}
+         "average_delay_minutes": (
+             round(s["delay_sum"] / s["delay_known"], 1) if s["delay_known"] else None
+         ),
+         "delay_known_count": s["delay_known"]}
         for code, s in station_stats.items()
     ]
     bottlenecks.sort(key=lambda r: (-r["delayed_trains"], -r["trains"], r["code"]))
@@ -202,22 +252,30 @@ def _network_analytics(items: list[dict], conn) -> dict:
         zone_groups[item.get("zone") or "UNK"].append(item)
     heatmap = []
     for zone, group in zone_groups.items():
-        delays = [float(g.get("delay_minutes") or 0) for g in group]
-        avg = sum(delays) / len(delays)
+        summary = delay_summary(group)
+        avg = summary["average_delay_minutes"]
         heatmap.append({
-            "zone": zone, "trains": len(group), "average_delay_minutes": round(avg, 1),
-            "max_delay_minutes": round(max(delays), 1),
-            "intensity": "high" if avg >= 30 else ("medium" if avg >= 15 else "low"),
+            "zone": zone, "trains": len(group),
+            "average_delay_minutes": avg,
+            "max_delay_minutes": summary["max_delay_minutes"],
+            "intensity": (
+                "unknown" if avg is None else
+                "high" if avg >= 30 else ("medium" if avg >= 15 else "low")
+            ),
+            "delay_known_count": summary["delay_known_count"],
         })
-    heatmap.sort(key=lambda r: -r["average_delay_minutes"])
+    heatmap.sort(key=lambda r: (
+        r["average_delay_minutes"] is None,
+        -(r["average_delay_minutes"] or 0),
+    ))
 
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
     trend_rows = conn.execute(
         "SELECT substr(observed_at, 1, 13) AS hour, AVG(delay_minutes) AS avg_delay,"
         " COUNT(*) AS observations FROM observations"
-        " WHERE observed_at >= ? AND delay_minutes IS NOT NULL"
+        " WHERE observed_at >= ? AND delay_minutes IS NOT NULL AND source = ?"
         " GROUP BY substr(observed_at, 1, 13) ORDER BY hour",
-        (cutoff,),
+        (cutoff, "authorized-feed" if live_mode else "simulator"),
     ).fetchall()
     trend = [{
         "hour": r["hour"], "average_delay_minutes": round(float(r["avg_delay"]), 1),
@@ -228,7 +286,11 @@ def _network_analytics(items: list[dict], conn) -> dict:
         "bottleneck_stations": bottlenecks[:20],
         "delay_heatmap": heatmap,
         "punctuality_trend": trend,
-        "analytics_basis": "live DEMO state + recorded observations only; no synthetic history",
+        "analytics_basis": (
+            "authorized feed state + recorded observations only; no synthetic history"
+            if live_mode else
+            "live DEMO state + recorded observations only; no synthetic history"
+        ),
     }
 
 
@@ -245,7 +307,17 @@ def analytics(hub: TelemetryHub = Depends(get_hub)):
             traffic_items = _station_traffic_cache[3]
         else:
             traffic_items = None
-        train_rows = conn.execute("SELECT * FROM trains").fetchall()
+        train_rows = conn.execute(
+            "SELECT t.*, g.source AS geometry_source FROM trains t"
+            " LEFT JOIN route_geometry g ON g.train_number = t.train_number"
+        ).fetchall()
+        if hub.live_mode:
+            active_ids = {lt.train_number for lt in hub.snapshot()}
+            train_rows = [r for r in train_rows if r["train_number"] in active_ids]
+        else:
+            train_rows = [
+                r for r in train_rows if r["geometry_source"] != "authorized-feed"
+            ]
         if traffic_items is None:
             traffic_rows = conn.execute(
                 "SELECT s.code, s.name, COUNT(DISTINCT ts.train_number) AS trains"
@@ -261,8 +333,13 @@ def analytics(hub: TelemetryHub = Depends(get_hub)):
             _station_traffic_cache = (*cache_key, now, traffic_items)
     items = [train_item(r, hub) for r in train_rows]
     with db_session() as conn:
-        network_views = _network_analytics(items, conn)
-    delays = [i["delay_minutes"] for i in items]
+        network_views = _network_analytics(items, conn, live_mode=hub.live_mode)
+    summary = delay_summary(items)
+    delays = [
+        float(i["delay_minutes"]) for i in items
+        if isinstance(i.get("delay_minutes"), (int, float))
+        and not isinstance(i.get("delay_minutes"), bool)
+    ]
 
     def bucket(lo, hi):
         return sum(1 for d in delays if lo <= d < hi)
@@ -274,15 +351,20 @@ def analytics(hub: TelemetryHub = Depends(get_hub)):
         {"label": "31–60 min", "count": bucket(31, 61)},
         {"label": "60+ min", "count": bucket(61, 10**9)},
     ]
+    if summary["delay_unknown_count"]:
+        delay_distribution.append({
+            "label": "unknown", "count": summary["delay_unknown_count"],
+        })
     zone_dist = Counter(i["zone"] for i in items)
     cat_dist = Counter(i["category"] for i in items)
     return {
         "delay_distribution": delay_distribution,
         "punctuality": {
-            "on_time_pct": round(
-                100.0 * sum(1 for d in delays if d <= 15) / len(delays), 1) if delays else 100.0,
-            "average_delay_minutes": round(sum(delays) / len(delays), 1) if delays else 0,
-            "max_delay_minutes": max(delays) if delays else 0,
+            "on_time_pct": summary["on_time_pct"],
+            "average_delay_minutes": summary["average_delay_minutes"],
+            "max_delay_minutes": summary["max_delay_minutes"],
+            "delay_known_count": summary["delay_known_count"],
+            "delay_unknown_count": summary["delay_unknown_count"],
         },
         "zone_distribution": [
             {"zone": k, "trains": v} for k, v in sorted(zone_dist.items())
@@ -313,7 +395,10 @@ def anomaly_overview(hub: TelemetryHub = Depends(get_hub)):
     } for r in rows]
     return {
         "counts": dict(hub.anomaly_counts), "alerts": alerts,
-        "mode": "DEMO anomaly detection on simulated/authorized observations",
+        "mode": (
+            "LIVE anomaly detection on authorized observations" if hub.live_mode
+            else "DEMO anomaly detection on simulated/authorized observations"
+        ),
     }
 
 
@@ -407,15 +492,40 @@ def weather(
 
 @router.get("/network/feed-stats")
 def feed_stats(hub: TelemetryHub = Depends(get_hub)):
-    """Verified real-network counts from the imported RailGrid feed dataset
-    (snapshot 2026.12.15) vs. the seeded DEMO simulator fleet. When the
-    feed has not been imported yet (feed_trains empty), returns the
-    snapshot numbers as documentation with available=false."""
+    """Reference-roster statistics plus, when present, authorized live state.
+
+    RailGrid/eRail counts describe a timetable snapshot, never a real-time
+    fleet. The separate ``live_*`` fields are the only values that can describe
+    the currently active authorized snapshot.
+    """
     snapshot_constants = {
         "snapshot": "2026.12.15",
         "source": "RailGrid India open dataset (github.com/134shubhamyadav/railgrid-india): Datameet/official-roster stations + eRail train catalogue",
         "railgrid_station_codes": 9915,
         "railgrid_geocoded": 9742,
+    }
+    live_trains = hub.snapshot() if hub.live_mode else []
+    live_payload = {
+        "mode": (
+            "PENDING (authorized feed configured; waiting for a valid snapshot)"
+            if hub.feed_pending else
+            "LIVE (authorized NTES/CRIS feed)" if hub.live_mode
+            else "DEMO (simulated telemetry)"
+        ),
+        "live_available": bool(hub.live_mode and live_trains),
+        "live_train_count": (
+            len(live_trains) if hub.live_mode and not hub.feed_pending else None
+        ),
+        "live_last_feed_at": (
+            hub.last_feed_at.isoformat() if hub.live_mode and hub.last_feed_at else None
+        ),
+        "live_data_freshness": freshness_counts(hub) if hub.live_mode else None,
+        "count_basis": (
+            "waiting for the first valid authorized snapshot; no live count is available"
+            if hub.feed_pending else
+            "latest complete authorized snapshot; reference roster is not a live count"
+            if hub.live_mode else "no authorized live snapshot; DEMO simulator only"
+        ),
     }
     with db_session() as conn:
         has_feed = conn.execute(
@@ -428,9 +538,10 @@ def feed_stats(hub: TelemetryHub = Depends(get_hub)):
                 "scheduled_friday": 13140, "active_scheduled_friday": 11888,
                 "stations_in_db": conn.execute(
                     "SELECT COUNT(*) FROM stations").fetchone()[0],
-                "simulated_trains": len(hub.snapshot()), "imported_at": None,
-                "detail": "Feed not imported yet — run backend/scripts/import_railgrid.py. "
-                          "Numbers shown are the verified snapshot counts.",
+                "simulated_trains": len(hub.trains), "imported_at": None,
+                **live_payload,
+                "detail": "Reference roster not imported yet — run backend/scripts/import_railgrid.py. "
+                          "These are timetable/reference counts, not real-time train counts.",
             }
         columns = {row[1] for row in conn.execute("PRAGMA table_info(feed_trains)")}
         wire_incompatible_sql = (
@@ -471,8 +582,9 @@ def feed_stats(hub: TelemetryHub = Depends(get_hub)):
         "wire_compatible_train_services": total - wire_incompatible,
         "wire_incompatible_train_numbers": wire_incompatible,
         "stations_in_db": stations_in_db,
-        "simulated_trains": len(hub.snapshot()),
+        "simulated_trains": len(hub.trains),
         "imported_at": meta.get("imported_at"),
+        **live_payload,
     }
 
 
@@ -487,8 +599,9 @@ def ingest_feed_batch(
     records = payload.get("trains") if isinstance(payload, dict) else None
     if not isinstance(records, list):
         raise HTTPException(422, "Payload must contain a 'trains' list")
-    if len(records) > 5000:
-        raise HTTPException(422, "A feed batch is limited to 5000 observations")
+    max_records = max(1, int(getattr(settings, "feed_max_records", 50000)))
+    if len(records) > max_records:
+        raise HTTPException(422, f"A feed batch is limited to {max_records} observations")
     with db_session() as conn:
         applied = apply_feed_observations(conn, request_hub, records)
     return {"applied": applied, "total_received": len(records)}

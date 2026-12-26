@@ -14,6 +14,7 @@ interface Props {
   alerts: RailAlert[]; analytics: Analytics | null;
   streamStale: boolean;
   loading?: boolean;
+  liveMode?: boolean;
   search: string; setSearch: (s: string) => void;
   /** Debounced copy of `search` used for filtering. */
   filterQuery: string;
@@ -44,6 +45,8 @@ export default function Sidebar(p: Props) {
     } catch { /* ignore malformed local state */ }
   }, []);
   const q = p.filterQuery.trim();
+  const formatDelay = (value: number | null) =>
+    value === null ? t("unknown") : value >= 30 ? t("delayValue", { value }) : t("onTime");
   const trains = p.trains.filter((train) =>
     fuzzyMatch(q, `${train.train_number} ${train.train_name} ${train.origin} ${train.destination}`) &&
     (!p.statusFilter || train.status === p.statusFilter) &&
@@ -131,20 +134,22 @@ export default function Sidebar(p: Props) {
         )}
         {p.tab === "trains" && (
           <>
-            <p className="muted" aria-live="polite">{t("trainListSummary", { count: trains.length })}</p>
+            <p className="muted" aria-live="polite">
+              {t(p.liveMode ? "liveTrainListSummary" : "trainListSummary", { count: trains.length })}
+            </p>
             {trains.map((train) => (
               <button key={train.train_number} type="button" aria-pressed={p.selectedTrain === train.train_number}
                 className={`list-item${p.selectedTrain === train.train_number ? " selected" : ""}`}
                 onClick={() => p.onSelectTrain(train.train_number)}>
                 <div className="tt">
                   <span>{train.train_number} · {train.train_name}</span>
-                  <span className={`pill ${train.delay_minutes >= 30 ? "red" : "green"}`}>
-                    {train.delay_minutes >= 30 ? t("delayValue", { value: train.delay_minutes }) : t("onTime")}
+                  <span className={`pill ${train.delay_minutes === null ? "grey" : train.delay_minutes >= 30 ? "red" : "green"}`}>
+                    {formatDelay(train.delay_minutes)}
                   </span>
                   {(p.streamStale || train.data_freshness === "stale") && <span className="pill red">{t("stale")}</span>}
                 </div>
                 <div className="tm">{train.origin} → {train.destination} · {train.zone} · {train.category}</div>
-                <div className="tm">{Math.round(train.speed_kmh)} km/h · {Math.round(train.route_progress * 100)}% · {localize(train.data_freshness)}</div>
+                <div className="tm">{train.speed_kmh === null ? "—" : `${Math.round(train.speed_kmh)} km/h`} · {Math.round(train.route_progress * 100)}% · {localize(train.data_freshness)}</div>
                 {Boolean(train.anomaly_types?.length) && <div className="tm anomaly-text">⚠ {train.anomaly_types?.map((type) => localize(type)).join(", ")}</div>}
               </button>
             ))}
@@ -212,9 +217,9 @@ export default function Sidebar(p: Props) {
               }))} orange />
             )}
             <p className="muted">{t("punctualitySummary", {
-              onTime: p.analytics.punctuality.on_time_pct,
-              average: p.analytics.punctuality.average_delay_minutes,
-              maximum: p.analytics.punctuality.max_delay_minutes,
+              onTime: p.analytics.punctuality.on_time_pct ?? "—",
+              average: p.analytics.punctuality.average_delay_minutes ?? "—",
+              maximum: p.analytics.punctuality.max_delay_minutes ?? "—",
             })}</p>
             {p.analytics.analytics_basis && <p className="muted">{localize(p.analytics.analytics_basis)}</p>}
           </div>
