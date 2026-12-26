@@ -11,7 +11,7 @@ import {
   type PickCandidate,
   type ViewportState,
 } from "../../lib/indiaProjection";
-import type { LatLng, RouteGeometry, StationListItem, ZoneInfo } from "../../lib/types";
+import type { Analytics, LatLng, RouteGeometry, StationListItem, ZoneInfo } from "../../lib/types";
 
 export interface MapSettings {
   routes: boolean;
@@ -19,6 +19,7 @@ export interface MapSettings {
   labels: boolean;
   boundary: boolean;
   zoneExtents: boolean;
+  heatmaps: boolean;
   followSelected: boolean;
 }
 
@@ -26,6 +27,7 @@ interface Props {
   routes: RouteGeometry[];
   stations: StationListItem[];
   zones: ZoneInfo[];
+  analytics?: Analytics | null;
   positions: Map<string, LatLng>;
   headings: Map<string, number>;
   /** train_number -> delay minutes (running orange, delayed >=30m red) */
@@ -150,6 +152,15 @@ export default function IndiaVectorMap(p: Props) {
   // Latest props in refs for rAF loop & event handlers
   const propsRef = useRef(p);
   propsRef.current = p;
+  const renderDirtyRef = useRef(true);
+  const renderRequestRef = useRef<() => void>(() => {});
+  const reducedMotionRef = useRef(false);
+
+  useEffect(() => {
+    renderDirtyRef.current = true;
+    renderRequestRef.current();
+  }, [p.settings, p.routes, p.stations, p.zones, p.headings, p.delays,
+    p.selectedTrain, p.selectedStation]);
 
   // Drag / touch gesture state
   const dragRef = useRef<{
@@ -176,6 +187,18 @@ export default function IndiaVectorMap(p: Props) {
     startZoom: 1,
   });
 
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => {
+      reducedMotionRef.current = query.matches;
+      renderDirtyRef.current = true;
+      renderRequestRef.current();
+    };
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
   // Fetch /india.geojson on mount
   useEffect(() => {
     let cancelled = false;
@@ -186,6 +209,8 @@ export default function IndiaVectorMap(p: Props) {
         const data = await res.json();
         if (cancelled) return;
         boundaryRingsRef.current = extractPolygonRings(data);
+        renderDirtyRef.current = true;
+        renderRequestRef.current();
       } catch {
         // Boundary overlay is optional
       }
@@ -218,6 +243,8 @@ export default function IndiaVectorMap(p: Props) {
         displayPosRef.current.set(p.replayPosition.train_number, { ...rp });
       }
     }
+    renderDirtyRef.current = true;
+    renderRequestRef.current();
   }, [p.positions, p.replayPosition]);
 
   // Fly/pan to selected train or station on focusSignal
@@ -225,6 +252,8 @@ export default function IndiaVectorMap(p: Props) {
   useEffect(() => {
     if (p.focusSignal === lastFocusRef.current) return;
     lastFocusRef.current = p.focusSignal;
+    renderDirtyRef.current = true;
+    renderRequestRef.current();
 
     if (p.selectedTrain) {
       const pos =
@@ -283,6 +312,8 @@ export default function IndiaVectorMap(p: Props) {
       canvas.height = Math.round(height * dpr);
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
+      renderDirtyRef.current = true;
+      renderRequestRef.current();
     };
 
     updateSize();
@@ -300,7 +331,7 @@ export default function IndiaVectorMap(p: Props) {
     let raf = 0;
 
     const drawFrame = () => {
-      raf = requestAnimationFrame(drawFrame);
+      raf = 0;
 
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -310,26 +341,29 @@ export default function IndiaVectorMap(p: Props) {
       const { width, height, dpr } = sizeRef.current;
       const curProps = propsRef.current;
       const settings = curProps.settings;
+      let animating = false;
 
       // 1. Update fly-to viewport animation if active
       if (flyTargetRef.current) {
         const tgt = flyTargetRef.current;
         const vp = vpRef.current;
-        const nextLat = vp.centerLat + (tgt.centerLat - vp.centerLat) * 0.16;
-        const nextLng = vp.centerLng + (tgt.centerLng - vp.centerLng) * 0.16;
-        const nextZoom = vp.zoom + (tgt.zoom - vp.zoom) * 0.16;
-        vpRef.current = clampViewport({
-          centerLat: nextLat,
-          centerLng: nextLng,
-          zoom: nextZoom,
-        });
-        if (
-          Math.abs(tgt.centerLat - nextLat) < 0.005 &&
-          Math.abs(tgt.centerLng - nextLng) < 0.005 &&
-          Math.abs(tgt.zoom - nextZoom) < 0.01
-        ) {
+        if (reducedMotionRef.current) {
           vpRef.current = tgt;
           flyTargetRef.current = null;
+        } else {
+          animating = true;
+          const nextLat = vp.centerLat + (tgt.centerLat - vp.centerLat) * 0.16;
+          const nextLng = vp.centerLng + (tgt.centerLng - vp.centerLng) * 0.16;
+          const nextZoom = vp.zoom + (tgt.zoom - vp.zoom) * 0.16;
+          vpRef.current = clampViewport({ centerLat: nextLat, centerLng: nextLng, zoom: nextZoom });
+          if (
+            Math.abs(tgt.centerLat - nextLat) < 0.005 &&
+            Math.abs(tgt.centerLng - nextLng) < 0.005 &&
+            Math.abs(tgt.zoom - nextZoom) < 0.01
+          ) {
+            vpRef.current = tgt;
+            flyTargetRef.current = null;
+          }
         }
       }
 
@@ -338,11 +372,20 @@ export default function IndiaVectorMap(p: Props) {
         const cur = displayPosRef.current.get(num);
         if (!cur) {
           displayPosRef.current.set(num, { ...tgt });
+          animating = true;
           return;
         }
-        const lat = cur.lat + (tgt.lat - cur.lat) * 0.12;
-        const lng = cur.lng + (tgt.lng - cur.lng) * 0.12;
-        displayPosRef.current.set(num, { lat, lng });
+        const dLat = tgt.lat - cur.lat;
+        const dLng = tgt.lng - cur.lng;
+        if (reducedMotionRef.current || (Math.abs(dLat) < 0.000001 && Math.abs(dLng) < 0.000001)) {
+          displayPosRef.current.set(num, { ...tgt });
+          return;
+        }
+        animating = true;
+        displayPosRef.current.set(num, {
+          lat: cur.lat + dLat * 0.12,
+          lng: cur.lng + dLng * 0.12,
+        });
       });
 
       // 3. Continuous followSelected tracking (only when zoomed in and not dragging/pinching/flying)
@@ -360,6 +403,7 @@ export default function IndiaVectorMap(p: Props) {
             const dLat = fp.lat - prevFollowPosRef.current.lat;
             const dLng = fp.lng - prevFollowPosRef.current.lng;
             if (Math.abs(dLat) > 1e-7 || Math.abs(dLng) > 1e-7) {
+              animating = true;
               vpRef.current = clampViewport({
                 ...vpRef.current,
                 centerLat: vpRef.current.centerLat + dLat,
@@ -496,6 +540,39 @@ export default function IndiaVectorMap(p: Props) {
           ctx.lineWidth = 1.5;
           ctx.strokeStyle = color;
           ctx.stroke();
+          ctx.restore();
+        });
+      }
+
+      // 6b. Optional delay heatmap. Values come from the analytics API; the
+      // layer is off by default and never invents a congestion value.
+      if (settings.heatmaps && curProps.analytics?.delay_heatmap) {
+        const heatByZone = new Map(curProps.analytics.delay_heatmap.map((h) => [h.zone, h]));
+        curProps.zones.forEach((z) => {
+          const heat = heatByZone.get(z.code);
+          if (!heat || z.extent.length < 3) return;
+          ctx.save();
+          ctx.beginPath();
+          z.extent.forEach(([lng, lat], i) => {
+            const pt = latLngToScreen(lat, lng, vp, width, height);
+            if (i === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y);
+          });
+          ctx.closePath();
+          ctx.globalAlpha = heat.intensity === "high" ? 0.28 : heat.intensity === "medium" ? 0.17 : 0.08;
+          ctx.fillStyle = heat.intensity === "high" ? "#ef4444" : heat.intensity === "medium" ? "#f59e0b" : "#22c55e";
+          ctx.fill();
+          ctx.restore();
+        });
+        curProps.analytics.bottleneck_stations?.forEach((station) => {
+          if (station.latitude == null || station.longitude == null) return;
+          const pt = latLngToScreen(station.latitude, station.longitude, vp, width, height);
+          if (pt.x < 0 || pt.x > width || pt.y < 0 || pt.y > height) return;
+          ctx.save();
+          ctx.globalAlpha = 0.22;
+          ctx.fillStyle = station.delayed_trains > 0 ? "#ef4444" : "#f59e0b";
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 8 + Math.min(18, station.delayed_trains * 2), 0, Math.PI * 2);
+          ctx.fill();
           ctx.restore();
         });
       }
@@ -684,10 +761,26 @@ export default function IndiaVectorMap(p: Props) {
         }
         ctx.restore();
       }
+
+      const dirty = renderDirtyRef.current;
+      renderDirtyRef.current = false;
+      const schedule = () => {
+        if (!raf) raf = requestAnimationFrame(drawFrame);
+      };
+      renderRequestRef.current = schedule;
+      // Settle-then-stop: no perpetual rAF loop while the map is idle.
+      if (animating || dirty) schedule();
     };
 
+    renderRequestRef.current = () => {
+      if (!raf) raf = requestAnimationFrame(drawFrame);
+    };
+    renderDirtyRef.current = true;
     raf = requestAnimationFrame(drawFrame);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      renderRequestRef.current = () => {};
+    };
   }, []);
 
   // --- Interaction Handlers ---
@@ -717,6 +810,8 @@ export default function IndiaVectorMap(p: Props) {
         centerLng: vp.centerLng + (geoBefore.lng - geoAfter.lng),
         zoom: nextZoom,
       });
+      renderDirtyRef.current = true;
+      renderRequestRef.current();
     };
 
     canvas.addEventListener("wheel", handleWheel, { passive: false });
@@ -751,6 +846,8 @@ export default function IndiaVectorMap(p: Props) {
       centerLng: svp.centerLng - (p1.lng - p0.lng),
       zoom: svp.zoom,
     });
+    renderDirtyRef.current = true;
+    renderRequestRef.current();
   }, []);
 
   const performHitTest = useCallback((clientX: number, clientY: number) => {
@@ -841,6 +938,8 @@ export default function IndiaVectorMap(p: Props) {
         centerLng: svp.centerLng - (p1.lng - p0.lng),
         zoom: svp.zoom,
       });
+      renderDirtyRef.current = true;
+      renderRequestRef.current();
     } else if (e.touches.length === 2 && pinchRef.current.active) {
       const [a, b] = [e.touches[0], e.touches[1]];
       const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
@@ -850,6 +949,8 @@ export default function IndiaVectorMap(p: Props) {
           ...vpRef.current,
           zoom: pinchRef.current.startZoom * scale,
         });
+        renderDirtyRef.current = true;
+        renderRequestRef.current();
       }
     }
   }, []);
@@ -877,10 +978,42 @@ export default function IndiaVectorMap(p: Props) {
       ...vpRef.current,
       zoom: vpRef.current.zoom * factor,
     });
+    renderDirtyRef.current = true;
+    renderRequestRef.current();
   }, []);
+
+  const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLCanvasElement>) => {
+    const directions: Record<string, [number, number]> = {
+      ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1],
+    };
+    const direction = directions[event.key];
+    if (direction) {
+      event.preventDefault();
+      flyTargetRef.current = null;
+      const { width, height } = sizeRef.current;
+      const current = vpRef.current;
+      const origin = screenToLatLng(0, 0, current, width, height);
+      const moved = screenToLatLng(direction[0] * 80, direction[1] * 80, current, width, height);
+      vpRef.current = clampViewport({
+        ...current,
+        centerLat: current.centerLat - (moved.lat - origin.lat),
+        centerLng: current.centerLng - (moved.lng - origin.lng),
+      });
+    } else if (event.key === "+" || event.key === "=") {
+      event.preventDefault(); zoomBy(1.25);
+    } else if (event.key === "-" || event.key === "_") {
+      event.preventDefault(); zoomBy(0.8);
+    } else if (event.key === "Home" || event.key === "0") {
+      event.preventDefault(); flyTargetRef.current = { ...DEFAULT_VIEWPORT };
+    } else return;
+    renderDirtyRef.current = true;
+    renderRequestRef.current();
+  }, [zoomBy]);
 
   const resetIndia = useCallback(() => {
     flyTargetRef.current = { ...DEFAULT_VIEWPORT };
+    renderDirtyRef.current = true;
+    renderRequestRef.current();
   }, []);
 
   return (
@@ -888,6 +1021,10 @@ export default function IndiaVectorMap(p: Props) {
       <canvas
         ref={canvasRef}
         className="india-map-canvas"
+        tabIndex={0}
+        role="img"
+        aria-label="Rail network map. Use arrow keys to pan, plus and minus to zoom, and Home to reset. Select a train or station from the sidebar for a screen-reader-friendly list."
+        onKeyDown={handleKeyDown}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}

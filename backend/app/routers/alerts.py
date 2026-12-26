@@ -5,7 +5,7 @@ import sqlite3
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..database import db_session
 from .helpers import require_write_key
@@ -14,12 +14,14 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 
 class AlertCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     reference_type: Literal["train", "station"] = Field(description="'train' or 'station'")
-    reference_id: str = Field(min_length=1, max_length=32)
-    alert_type: str = Field(default="delay", min_length=1, max_length=40)
+    reference_id: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_.:-]+$")
+    alert_type: str = Field(default="delay", min_length=1, max_length=40, pattern=r"^[a-z][a-z0-9_:-]*$")
     severity: Literal["low", "medium", "high", "critical"] = "medium"
     title: str = Field(min_length=1, max_length=200)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=2000)
 
 
 def _row(r: sqlite3.Row) -> dict:
@@ -37,25 +39,49 @@ def _row(r: sqlite3.Row) -> dict:
 def list_alerts(
     status: str = "",
     severity: str = "",
+    alert_type: str = "",
     reference_id: str = "",
-    limit: int = Query(200, ge=1, le=1000),
+    since: str = "",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=1000),
+    pageSize: int | None = Query(None, alias="pageSize", ge=1, le=1000),
+    limit: int | None = Query(None, ge=1, le=1000),
 ):
-    q = "SELECT * FROM alerts WHERE 1=1"
+    """Paginated alert list. Defaults to active alerts (the dashboard only wants
+    the open ones every poll); pass status=all to see resolved too. `since` is an
+    ISO timestamp to page forward in time."""
+    if not status:
+        status = "active"
+    if pageSize is not None:
+        page_size = pageSize
+    elif limit is not None:
+        page_size = limit  # backwards-compatible alias for older dashboards
+    where: list[str] = []
     params: list[str | int] = []
-    if status:
-        q += " AND status = ?"; params.append(status)
+    if status.lower() != "all":
+        where.append("status = ?")
+        params.append(status)
     if severity:
-        q += " AND severity = ?"; params.append(severity)
+        where.append("severity = ?"); params.append(severity)
+    if alert_type:
+        where.append("alert_type = ?"); params.append(alert_type)
     if reference_id:
-        q += " AND reference_id = ?"; params.append(reference_id)
-    q += " ORDER BY created_at DESC, id DESC LIMIT ?"
-    params.append(limit)
+        where.append("reference_id = ?"); params.append(reference_id)
+    if since:
+        where.append("created_at >= ?"); params.append(since)
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    offset = (page - 1) * page_size
     with db_session() as conn:
-        rows = conn.execute(q, params).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) FROM alerts{where_sql}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT * FROM alerts{where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            [*params, page_size, offset],
+        ).fetchall()
         active = conn.execute(
             "SELECT COUNT(*) FROM alerts WHERE status = 'active'").fetchone()[0]
     alerts = [_row(r) for r in rows]
-    return {"alerts": alerts, "total": len(alerts), "active": active}
+    return {"alerts": alerts, "total": total, "active": active,
+            "page": page, "page_size": page_size, "pageSize": page_size}
 
 
 @router.post("", dependencies=[Depends(require_write_key)])

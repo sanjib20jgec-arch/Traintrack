@@ -1,4 +1,9 @@
-"""BR3D_-prefixed settings (BR3D_DB_PATH, BR3D_TICK_SECONDS, ...)."""
+"""BR3D_-prefixed settings (BR3D_DB_PATH, BR3D_TICK_SECONDS, ...).
+
+All values are read from the environment at import time (class-body reads).
+This keeps a single, well-known place for operational tuning; see README
+"Deployment status" for which knobs are DEMO-only vs production-relevant.
+"""
 from __future__ import annotations
 
 import os
@@ -34,8 +39,7 @@ class Settings:
     admin_api_key: str = os.getenv("BR3D_ADMIN_API_KEY", "").strip()
     jwt_secret: str = os.getenv("BR3D_JWT_SECRET", "").strip()
     observation_retention_hours: float = float(
-        os.getenv("BR3D_OBSERVATION_RETENTION_HOURS", "48")
-    )
+        os.getenv("BR3D_OBSERVATION_RETENTION_HOURS", "48"))
     # Production targets (optional in DEMO mode; SQLite + in-memory remain defaults).
     redis_url: str = os.getenv("BR3D_REDIS_URL", "").strip()
     database_url: str = os.getenv("BR3D_DATABASE_URL", "").strip()
@@ -43,6 +47,49 @@ class Settings:
     ntes_feed_url: str = os.getenv("BR3D_NTES_FEED_URL", "").strip()
     ntes_api_key: str = os.getenv("BR3D_NTES_API_KEY", "").strip()
     ntes_poll_seconds: float = float(os.getenv("BR3D_NTES_POLL_SECONDS", "120"))
+
+    # --- W1: resilience / supervision knobs ---
+    # Single-instance guard: when set, refuse to start if another process
+    # already holds the advisory lock (prevents the double-hub bug from
+    # `--workers 2`).
+    single_instance_lock: str = os.getenv("BR3D_SINGLE_INSTANCE_LOCK",
+                                          str(BACKEND_DIR / ".br3d-singleton.lock"))
+    # Health liveness thresholds (seconds of tick staleness).
+    health_degraded_seconds: float = float(os.getenv("BR3D_HEALTH_DEGRADED_SECONDS", "12"))
+    health_unhealthy_seconds: float = float(os.getenv("BR3D_HEALTH_UNHEALTHY_SECONDS", "30"))
+    # Warm-restart snapshot of the telemetry hub (positions + delays).
+    hub_state_enabled: bool = os.getenv("BR3D_HUB_STATE_ENABLED", "1").strip().lower() in ("1", "true", "yes")
+    hub_state_interval_ticks: int = int(os.getenv("BR3D_HUB_STATE_INTERVAL_TICKS", "150"))
+    # WebSocket connection cap (unlimited when 0). Also origin allowlist.
+    ws_max_connections: int = int(os.getenv("BR3D_WS_MAX_CONNECTIONS", "500"))
+    ws_allowed_origins: str = os.getenv("BR3D_WS_ALLOWED_ORIGINS", "").strip()
+    ws_ping_seconds: float = float(os.getenv("BR3D_WS_PING_SECONDS", "20"))
+    ws_queue_size: int = int(os.getenv("BR3D_WS_QUEUE_SIZE", "64"))
+    # Circuit breaker for the authorized-feed poller.
+    feed_max_failures: int = int(os.getenv("BR3D_FEED_MAX_FAILURES", "5"))
+    feed_cooldown_seconds: float = float(os.getenv("BR3D_FEED_COOLDOWN_SECONDS", "300"))
+    # Max request body (bytes) accepted by write endpoints.
+    max_request_body_bytes: int = int(os.getenv("BR3D_MAX_REQUEST_BODY_BYTES", "262144"))
+    # Proxy headers are trusted only for explicitly configured proxy IPs/networks.
+    trusted_proxies: list[str] = [
+        x.strip() for x in os.getenv("BR3D_TRUSTED_PROXIES", "").split(",") if x.strip()
+    ]
+
+    @property
+    def auth_enforced(self) -> bool:
+        return bool(self.write_api_key or self.admin_api_key or self.jwt_secret)
+
+    def security_warnings(self) -> list[str]:
+        """Operational warnings surfaced at startup (never blocks dev mode)."""
+        w: list[str] = []
+        if self.jwt_secret and len(self.jwt_secret) < 16:
+            w.append("BR3D_JWT_SECRET is set but shorter than 16 chars — use a long random secret.")
+        if not self.auth_enforced:
+            w.append("Running in OPEN mode: write/admin endpoints require no auth. "
+                     "Set BR3D_WRITE_API_KEY / BR3D_ADMIN_API_KEY for any non-demo deploy.")
+        if "*" in self.cors_origins:
+            w.append("CORS is wide-open ('*'). Set BR3D_CORS_ORIGINS to your frontend origin in production.")
+        return w
 
 
 settings = Settings()

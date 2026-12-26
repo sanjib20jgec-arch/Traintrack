@@ -16,14 +16,17 @@ from .cache import cache
 from .config import settings
 from .database import connect, init_db, seed_if_empty
 from .ingestion import (
+    evaluate_anomaly_alerts,
     evaluate_auto_alerts,
     poll_authorized_feed,
-    provider_health,
     prune_observations,
+    provider_health,
     record_observations,
 )
 from .middleware import RailMiddleware
-from .routers import alerts, network, stations, trains
+from .observability import metrics
+from .logging_config import configure_logging
+from .routers import alerts, network, reports, rules, stations, trains
 from .routers.helpers import freshness_counts
 from .simulation import TelemetryHub
 
@@ -32,24 +35,64 @@ log = logging.getLogger("br3d.simulator")
 hub = TelemetryHub()
 
 
+def acquire_singleton_lock() -> None:
+    """Advisory lock so two processes (e.g. `--workers 2`) cannot both run the
+    in-process telemetry hub. Hard-fails fast instead of silently diverging."""
+    path = settings.single_instance_lock
+    if not path:
+        return
+    try:
+        import fcntl
+        from pathlib import Path
+
+        lock_path = Path(path)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = open(lock_path, "a+")  # noqa: SIM115 (process-lifetime handle)
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Keep the file descriptor alive for the process lifetime.
+        acquire_singleton_lock._fd = lock_fd  # type: ignore[attr-defined]
+    except ImportError:  # pragma: no cover - non-POSIX platforms
+        return
+    except OSError as exc:
+        raise RuntimeError(
+            f"Another Bharat Rail 3D backend already holds the singleton lock at {path}. "
+            "Run a single worker/process (uvicorn --workers 1)."
+        ) from exc
+
+
+def release_singleton_lock() -> None:
+    """Release the process-lifetime flock (also makes repeated tests reliable)."""
+    lock_fd = getattr(acquire_singleton_lock, "_fd", None)
+    if lock_fd is None:
+        return
+    try:
+        import fcntl
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+    except (OSError, ImportError):
+        pass
+    try:
+        lock_fd.close()
+    finally:
+        acquire_singleton_lock._fd = None  # type: ignore[attr-defined]
+
+
 async def simulator_loop() -> None:
-    feed_every_ticks = max(1, int(round(settings.ntes_poll_seconds / max(0.5, settings.tick_seconds))))
     while True:
         await asyncio.sleep(settings.tick_seconds)
         try:
-            hub.tick(settings.tick_seconds)
-            # Record simulated observations for historical replay and apply
-            # auto-alert rules (delay thresholds) every 3rd tick (6s): with
-            # 100+ trains, recording every 2s tick would grow the archive
-            # unnecessarily fast; 6s sampling is plenty for replay.
+            # Pass None explicitly: the hub measures real elapsed time, while
+            # older test doubles that require a positional argument still work.
+            hub.tick(None)  # measured-dt: advances by real elapsed time
+            dt_min = hub.last_dt_min
             if hub.tick_count % 3 == 0:
                 snapshot = hub.snapshot()
                 with contextlib.closing(connect()) as conn:
-                    record_observations(conn, snapshot)
+                    record_observations(conn, snapshot, hub.sim_run_id)
                     evaluate_auto_alerts(conn, snapshot)
-                    if settings.ntes_feed_url and hub.tick_count % feed_every_ticks == 0:
-                        poll_authorized_feed(conn, hub)
-                    if hub.tick_count % 150 == 0:
+                    evaluate_anomaly_alerts(conn, snapshot, hub, dt_min)
+                    if hub.tick_count % max(1, settings.hub_state_interval_ticks) == 0:
+                        if settings.hub_state_enabled:
+                            hub.save_state(conn)
                         prune_observations(conn, settings.observation_retention_hours)
             payload = hub.encode_all()
             cache.publish_bytes("telemetry:frames", payload)
@@ -61,24 +104,64 @@ async def simulator_loop() -> None:
             log.exception("simulator tick %s failed; retrying", hub.tick_count + 1)
 
 
+def _poll_feed_once() -> None:
+    # The connection is created and used in the same worker thread. SQLite's
+    # default thread check therefore remains valid, and a slow HTTP request
+    # cannot block the event loop / simulator tick.
+    with contextlib.closing(connect()) as conn:
+        poll_authorized_feed(conn, hub)
+
+
+async def feed_poll_loop() -> None:
+    """Decoupled from the simulator tick: polls the authorized feed (when
+    configured) on its own cadence with a circuit breaker, so a slow/down
+    upstream can never block or skew the telemetry loop."""
+    if not settings.ntes_feed_url:
+        return
+    while True:
+        await asyncio.sleep(settings.ntes_poll_seconds)
+        try:
+            await asyncio.to_thread(_poll_feed_once)
+        except Exception:  # pragma: no cover - defensive
+            log.exception("feed poll failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure_logging()
+    acquire_singleton_lock()
     conn = connect()
     try:
         init_db(conn)
         seed_if_empty(conn)
         hub.load(conn)
+        if settings.hub_state_enabled:
+            hub.restore_state(conn)
     finally:
         conn.close()
     hub.tick(0.0)  # stamp a first (zero-duration) tick so health is never "starting"
     app.state.hub = hub
-    task = asyncio.create_task(simulator_loop())
+    sim_task = asyncio.create_task(simulator_loop())
+    feed_task = asyncio.create_task(feed_poll_loop())
+    for w in settings.security_warnings():
+        log.warning("SECURITY: %s", w)
     try:
         yield
     finally:
-        task.cancel()
+        sim_task.cancel()
+        feed_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
-            await task
+            await sim_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await feed_task
+        # Persist the last known state before releasing the singleton lock.
+        try:
+            with contextlib.closing(connect()) as conn:
+                if settings.hub_state_enabled:
+                    hub.save_state(conn)
+        except Exception:
+            log.exception("could not save telemetry hub state during shutdown")
+        release_singleton_lock()
 
 
 app = FastAPI(title="Bharat Rail 3D API", version="1.0.0", lifespan=lifespan)
@@ -95,6 +178,8 @@ api = "/api/v1"
 app.include_router(trains.router, prefix=api)
 app.include_router(stations.router, prefix=api)
 app.include_router(alerts.router, prefix=api)
+app.include_router(rules.router, prefix=api)
+app.include_router(reports.router, prefix=api)
 app.include_router(network.router, prefix=api)
 
 
@@ -115,11 +200,20 @@ def _health() -> dict:
             "error_count": hub.error_count,
             "last_error": hub.last_error,
             "last_error_at": hub.last_error_at.isoformat() if hub.last_error_at else None,
+            "dropped_frames": hub.dropped_frames,
+            "subscribers": len(hub.subscribers),
+            "anomaly_counts": hub.anomaly_counts,
+            "sim_run_id": hub.sim_run_id,
         },
         "data_freshness": freshness_counts(hub),
         "providers": provider_health(hub.tick_count, hub.last_tick_at, status),
         "cache": {"backend": cache.backend},
-        "storage": {"backend": "postgresql+postgis" if settings.database_url else "sqlite"},
+        "storage": {
+            "backend": "sqlite",
+            "path": str(settings.db_path),
+            "database_url_configured": bool(settings.database_url),
+            "postgresql_supported": False,
+        },
         "auth": {"enforced": auth_is_enforced()},
     }
 
@@ -141,26 +235,106 @@ def health(response: Response):
     return body
 
 
+@app.get("/api/v1/health/ready")
+def health_ready(response: Response):
+    """Readiness probe: 503 unless the simulator is currently broadcasting.
+    Tighter than /health so an orchestrator restarts a wedged instance sooner."""
+    body = _health()
+    if body["status"] != "healthy":
+        response.status_code = 503
+    return {"status": body["status"], "simulator": body["simulator"]}
+
+
+@app.get("/metrics")
+@app.get("/api/v1/metrics", include_in_schema=False)
+def prometheus_metrics():
+    return Response(
+        metrics.prometheus({
+            "simulator_ticks": hub.tick_count,
+            "simulator_errors": hub.error_count,
+            "websocket_dropped_frames": hub.dropped_frames,
+            "websocket_subscribers": len(hub.subscribers),
+        }),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
+
 @app.get("/")
 def root():
     return {"service": "Bharat Rail 3D API", "mode": "DEMO (simulated telemetry)",
             "docs": "/docs", "health": "/api/v1/health"}
 
 
+def _ws_origin_allowed(ws: WebSocket) -> bool:
+    """Enforce the optional WebSocket origin allowlist.
+
+    An empty allowlist preserves the local DEMO/proxy setup; production should
+    set BR3D_WS_ALLOWED_ORIGINS (or narrow BR3D_CORS_ORIGINS) explicitly.
+    """
+    origin = ws.headers.get("origin", "").strip()
+    if not origin:
+        return True  # non-browser clients and same-origin test clients
+    configured = [x.strip() for x in settings.ws_allowed_origins.split(",") if x.strip()]
+    if not configured:
+        configured = list(settings.cors_origins)
+    return "*" in configured or origin in configured
+
+
+async def _ws_sender(ws: WebSocket, queue: asyncio.Queue, initial: bytes) -> None:
+    await ws.send_bytes(initial)
+    while True:
+        try:
+            payload = await asyncio.wait_for(queue.get(), timeout=max(1.0, settings.ws_ping_seconds))
+        except asyncio.TimeoutError:
+            # Application-level ping keeps intermediaries alive without adding
+            # bytes to the 16-byte telemetry binary stream.
+            await ws.send_text("ping")
+            continue
+        await ws.send_bytes(payload)
+
+
+async def _ws_receiver(ws: WebSocket) -> None:
+    while True:
+        message = await ws.receive()
+        if message["type"] == "websocket.disconnect":
+            raise WebSocketDisconnect(message.get("code", 1000))
+        if message["type"] == "websocket.receive" and message.get("text") == "ping":
+            await ws.send_text("pong")
+
+
 @app.websocket("/api/v1/stream")
 async def stream(ws: WebSocket):
-    await ws.accept()
-    queue: asyncio.Queue = asyncio.Queue(maxsize=64)
-    hub.subscribers.add(queue)
+    queue: asyncio.Queue = asyncio.Queue(maxsize=max(1, settings.ws_queue_size))
+    sender: asyncio.Task | None = None
+    receiver: asyncio.Task | None = None
     try:
-        # Send the current state immediately, then one binary batch per tick:
-        # concatenated 16-byte frames [train:int32][lng*1e5:int32][lat*1e5:int32]
-        # [heading*100:uint16][delay:uint16], big-endian.
-        await ws.send_bytes(hub.encode_all())
-        while True:
-            payload = await queue.get()
-            await ws.send_bytes(payload)
-    except (WebSocketDisconnect, RuntimeError):
+        if not _ws_origin_allowed(ws):
+            await ws.close(code=1008)
+            return
+        if settings.ws_max_connections > 0 and len(hub.subscribers) >= settings.ws_max_connections:
+            await ws.close(code=1013)
+            return
+        await ws.accept()
+        hub.subscribers.add(queue)
+        sender = asyncio.create_task(_ws_sender(ws, queue, hub.encode_all()))
+        receiver = asyncio.create_task(_ws_receiver(ws))
+        done, _ = await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
+        # TestClient and real proxies can cancel the ASGI task immediately after
+        # sending websocket.disconnect. Treat that as a normal client exit, not
+        # an application failure (and do not leak the two worker tasks).
         pass
     finally:
         hub.subscribers.discard(queue)
+        tasks = [task for task in (sender, receiver) if task is not None]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            try:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            except asyncio.CancelledError:
+                # The parent ASGI task may already be cancelled; the child
+                # tasks have still been asked to stop above.
+                pass

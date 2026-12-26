@@ -18,6 +18,7 @@ export interface TrainListItem {
   total_km: number;
   data_freshness: string;
   last_updated: string | null;
+  anomaly_types?: string[];
 }
 
 export interface TrainStop {
@@ -31,8 +32,14 @@ export interface TrainStop {
   estimated_arrival: string | null;
   estimated_departure: string | null;
   distance_km: number;
+  route_km?: number;
   status: string;
   eta_minutes: number | null;
+  predicted_eta_minutes?: number | null;
+  predicted_delay_minutes?: number | null;
+  predicted_arrival?: string | null;
+  eta_basis?: string;
+  eta_confidence?: string;
   delay_minutes: number;
 }
 
@@ -51,8 +58,13 @@ export interface ReplayPoint {
 }
 
 export interface HistoricalSession {
-  train_number: string; minutes: number;
-  basis: "recorded" | "reconstructed";
+  train_number: string; minutes?: number;
+  basis: "recorded" | "unavailable";
+  recorded?: boolean; interpolated?: boolean;
+  complete?: boolean; recorded_count?: number; sim_run_id?: string;
+  point_spacing_minutes?: number;
+  timestamp?: string;
+  detail?: string;
   points: ReplayPoint[];
 }
 
@@ -69,6 +81,10 @@ export interface StationTrainEntry {
   scheduled_arrival: string | null; scheduled_departure: string | null;
   estimated_arrival: string | null; estimated_departure: string | null;
   delay_minutes: number; eta_minutes: number | null; status: string;
+  predicted_eta_minutes?: number | null;
+  predicted_delay_minutes?: number | null;
+  predicted_arrival?: string | null;
+  eta_basis?: string; eta_confidence?: string;
   current_location: LatLng | null;
 }
 
@@ -98,6 +114,7 @@ export interface Overview {
   total_stations: number; total_zones: number; total_divisions: number;
   data_freshness: Record<string, number>;
   zone_breakdown: { code: string; trains: number; running: number; delayed: number; avg_delay_minutes: number }[];
+  anomaly_counts?: Record<string, number>;
   mode: string;
 }
 
@@ -108,10 +125,16 @@ export interface Analytics {
   category_distribution: { category: string; trains: number }[];
   station_traffic: { code: string; name: string; trains: number }[];
   data_freshness: Record<string, number>;
+  corridors?: { origin: string; destination: string; trains: number; average_delay_minutes: number; max_delay_minutes: number; on_time_pct: number }[];
+  bottleneck_stations?: { code: string; name?: string; trains: number; delayed_trains: number; average_delay_minutes: number; latitude?: number; longitude?: number }[];
+  delay_heatmap?: { zone: string; trains: number; average_delay_minutes: number; max_delay_minutes: number; intensity: string }[];
+  punctuality_trend?: { hour: string; average_delay_minutes: number; observations: number }[];
+  analytics_basis?: string;
 }
 
 export interface LiveFrame extends LatLng {
   train_number: string; heading: number; delay_minutes: number;
+  received_at?: string;
 }
 
 export interface ZoneInfo {

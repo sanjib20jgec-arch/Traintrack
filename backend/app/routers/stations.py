@@ -1,9 +1,13 @@
 """Station list/detail with arrivals/departures and ETAs."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import hashlib
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from ..database import db_session
+from ..predictive import predict_stop
 from ..simulation import TelemetryHub
 from .helpers import get_hub, shift_hhmm
 
@@ -12,7 +16,8 @@ router = APIRouter(prefix="/stations", tags=["stations"])
 
 @router.get("")
 @router.get("/", include_in_schema=False)
-def list_stations(search: str = "", zone: str = "", division: str = "",
+def list_stations(request: Request, response: Response,
+                  search: str = "", zone: str = "", division: str = "",
                   page: int = Query(1, ge=1),
                   page_size: int = Query(50, ge=1, le=10000, alias="pageSize")):
     where: list[str] = []
@@ -57,7 +62,15 @@ def list_stations(search: str = "", zone: str = "", division: str = "",
         "platform_count": r["platform_count"], "type": r["type"],
         "trains_served": r["trains_served"],
     } for r in rows]
-    return {"stations": items, "total": total, "page": page, "pageSize": page_size}
+    payload = {"stations": items, "total": total, "page": page, "pageSize": page_size}
+    # The station roster is large and mostly static. A strong ETag lets browsers
+    # and proxies avoid re-downloading it on every five-second dashboard poll.
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    etag = '"' + hashlib.sha256(raw).hexdigest() + '"'
+    if request.headers.get("if-none-match", "").strip() in {etag, "*"}:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+    return payload
 
 
 @router.get("/{code}")
@@ -85,10 +98,19 @@ def station_detail(code: str, hub: TelemetryHub = Depends(get_hub)):
     for s in stop_rows:
         lt = hub.get(s["train_number"])
         delay = int(lt.delay_minutes) if lt else 0
-        reached = bool(lt and lt.progress_km >= s["distance_km"] - 0.01)
-        eta = None
-        if lt and not reached and lt.speed_kmh > 0:
-            eta = round((s["distance_km"] - lt.progress_km) / lt.speed_kmh * 60)
+        # W2 (M4): compare progress along the *stored geometry* (route_km) rather
+        # than the timetable distance_km, so ETAs stay correct after an OSM import
+        # lengthens the route polyline.
+        reach_km = float(s["route_km"] if s["route_km"] is not None else s["distance_km"])
+        reached = bool(lt and lt.progress_km >= reach_km - 0.01)
+        prediction = predict_stop(
+            lt, reach_km, downstream_index=max(0, int(s["sequence"]) - 1)
+        ) if lt is not None else {
+            "eta_minutes": None, "predicted_eta_minutes": None,
+            "predicted_delay_minutes": None, "predicted_arrival": None,
+            "eta_basis": "unavailable", "confidence": "unknown",
+        }
+        eta = prediction["eta_minutes"]
         entry = {
             "train_number": s["train_number"], "train_name": s["train_name"],
             "category": s["category"], "origin": s["origin_station_code"],
@@ -98,6 +120,10 @@ def station_detail(code: str, hub: TelemetryHub = Depends(get_hub)):
             "estimated_arrival": shift_hhmm(s["scheduled_arrival"], delay),
             "estimated_departure": shift_hhmm(s["scheduled_departure"], delay),
             "delay_minutes": delay, "eta_minutes": eta,
+            "predicted_eta_minutes": prediction["predicted_eta_minutes"],
+            "predicted_delay_minutes": prediction["predicted_delay_minutes"],
+            "predicted_arrival": prediction["predicted_arrival"],
+            "eta_basis": prediction["eta_basis"], "eta_confidence": prediction["confidence"],
             "status": "completed" if reached else ("next" if eta is not None and eta < 60 else "upcoming"),
             "current_location": {"lat": lt.lat, "lng": lt.lng} if lt else None,
         }

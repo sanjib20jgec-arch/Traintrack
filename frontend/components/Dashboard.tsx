@@ -10,6 +10,8 @@ import { api } from "../lib/api";
 import { mergeHeadings, mergePositions } from "../lib/positions";
 import type { LatLng, StationDetail, TrainDetail } from "../lib/types";
 import type { MapSettings } from "./map/IndiaVectorMap";
+import { useI18n } from "./I18nProvider";
+import AccessibleRailIndex from "./AccessibleRailIndex";
 
 const IndiaVectorMap = dynamic(() => import("./map/IndiaVectorMap"), { ssr: false });
 
@@ -19,6 +21,7 @@ const DEFAULT_SETTINGS: MapSettings = {
   labels: true,
   boundary: true,
   zoneExtents: false,
+  heatmaps: false,
   followSelected: false,
 };
 const SETTINGS_KEY = "br3d-map-settings";
@@ -34,6 +37,7 @@ function loadSettings(): MapSettings {
         labels: typeof p.labels === "boolean" ? p.labels : DEFAULT_SETTINGS.labels,
         boundary: typeof p.boundary === "boolean" ? p.boundary : DEFAULT_SETTINGS.boundary,
         zoneExtents: typeof p.zoneExtents === "boolean" ? p.zoneExtents : DEFAULT_SETTINGS.zoneExtents,
+        heatmaps: typeof p.heatmaps === "boolean" ? p.heatmaps : DEFAULT_SETTINGS.heatmaps,
         followSelected: typeof p.followSelected === "boolean" ? p.followSelected : DEFAULT_SETTINGS.followSelected,
       };
     }
@@ -49,6 +53,7 @@ interface Props {
 }
 
 export default function Dashboard({ initialTrain, initialStation, initialTab, initialAutoPlayReplay }: Props) {
+  const { t, language, setLanguage, theme, setTheme } = useI18n();
   const data = useRailData();
   const telemetry = useTelemetry();
   const [tab, setTab] = useState<Tab>(initialTab ?? "trains");
@@ -65,6 +70,9 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
   const [focusSignal, setFocusSignal] = useState(0);
   const [settings, setSettings] = useState<MapSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [rules, setRules] = useState<Record<string, number>>({});
+  const [notice, setNotice] = useState("");
 
   useEffect(() => { setSettings(loadSettings()); }, []);
   useEffect(() => {
@@ -89,18 +97,61 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
     return map;
   }, [data.trains, telemetry.live]);
 
+  const writeSelection = useCallback((train: string | null, station: string | null, currentTab = tab) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (train) url.searchParams.set("train", train); else url.searchParams.delete("train");
+    if (station) url.searchParams.set("station", station); else url.searchParams.delete("station");
+    if (currentTab !== "trains") url.searchParams.set("tab", currentTab); else url.searchParams.delete("tab");
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  }, [tab]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const queryTrain = params.get("train") || initialTrain || null;
+    const queryStation = params.get("station") || initialStation || null;
+    const queryTab = params.get("tab") as Tab | null;
+    if (queryTrain) { setSelectedTrain(queryTrain); setSelectedStation(null); }
+    if (queryStation) { setSelectedStation(queryStation); setSelectedTrain(null); }
+    if (queryTab && ["trains", "stations", "alerts", "analytics"].includes(queryTab)) setTab(queryTab);
+    // Only read the initial deep link; subsequent selections write with replaceState.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const changeTab = useCallback((next: Tab) => {
+    setTab(next);
+    writeSelection(selectedTrain, selectedStation, next);
+  }, [writeSelection, selectedTrain, selectedStation]);
+
+  useEffect(() => {
+    if (!rulesOpen) return;
+    api.rules().then((r) => setRules(r.rules)).catch(() => setNotice("Could not load alert rules."));
+  }, [rulesOpen]);
+
   const selectTrain = useCallback((n: string) => {
     setSelectedTrain(n); setSelectedStation(null); setStationDetail(null);
     setFocusSignal((s) => s + 1);
-  }, []);
+    writeSelection(n, null);
+  }, [writeSelection]);
   const selectStation = useCallback((c: string) => {
     setSelectedStation(c); setSelectedTrain(null); setTrainDetail(null); setReplayPosition(null);
     setFocusSignal((s) => s + 1);
-  }, []);
+    writeSelection(null, c);
+  }, [writeSelection]);
   const closeDetail = useCallback(() => {
     setSelectedTrain(null); setSelectedStation(null);
     setTrainDetail(null); setStationDetail(null); setReplayPosition(null);
-  }, []);
+    writeSelection(null, null);
+  }, [writeSelection]);
+
+  const shareView = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setNotice("Share link copied.");
+    } catch {
+      setNotice("Copy the URL from your browser to share this view.");
+    }
+  };
 
   useEffect(() => {
     if (!selectedTrain) { setTrainDetail(null); return; }
@@ -140,9 +191,22 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
   return (
     <div className="app-shell">
       <header className="topbar">
-        <h1>🛤 Bharat Rail 3D</h1>
-        <span className="demo-badge">DEMO · SIMULATED TELEMETRY</span>
-        <span className="sub">National railway monitoring digital twin — not a live NTES feed</span>
+        <h1>🛤 {t("appTitle")}</h1>
+        <span className="demo-badge">{t("demoBadge")}</span>
+        <span className="sub">{t("subtitle")}</span>
+        <button type="button" className="small-btn" onClick={shareView}>{t("shareView")}</button>
+        <button type="button" className="small-btn" onClick={() => setRulesOpen((v) => !v)}>{t("alertRules")}</button>
+        <a className="small-btn" href={api.exportUrl("csv")} download>{t("exportCsv")}</a>
+        <label className="topbar-select"><span className="sr-only">{t("language")}</span>
+          <select aria-label={t("language")} value={language} onChange={(e) => setLanguage(e.target.value as typeof language)}>
+            <option value="en">English</option><option value="hi">हिन्दी</option><option value="bn">বাংলা</option>
+          </select>
+        </label>
+        <label className="topbar-select"><span className="sr-only">{t("theme")}</span>
+          <select aria-label={t("theme")} value={theme} onChange={(e) => setTheme(e.target.value as typeof theme)}>
+            <option value="dark">{t("dark")}</option><option value="light">{t("light")}</option><option value="high-contrast">{t("highContrast")}</option>
+          </select>
+        </label>
         <span className="spacer" />
         <span className="stat-chip">
           <span className={`conn-dot${data.connected ? " on" : ""}`} /> REST{" "}
@@ -162,11 +226,33 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
         <span className="stat-chip">{data.lastUpdated ? data.lastUpdated.toLocaleTimeString() : "…"}</span>
       </header>
 
+      <div aria-live="polite" className="status-banners">
+        {(telemetry.stale || (!telemetry.connected && data.trains.length > 0)) && (
+          <div className="status-banner warn" role="status">
+            {t("staleStream")}
+          </div>
+        )}
+        {!data.connected && !data.lastUpdated && (
+          <div className="status-banner error" role="alert">
+            {t("telemetryUnavailable")}
+            <button type="button" className="small-btn" onClick={data.refreshAll}>{t("retry")}</button>
+          </div>
+        )}
+        {data.failed.length > 0 && data.lastUpdated && (
+          <div className="status-banner warn" role="status">
+            {t("someSourcesFailed")} ({data.failed.join(", ")})
+            <button type="button" className="small-btn" onClick={data.refreshAll}>{t("retryAll")}</button>
+          </div>
+        )}
+        {notice && <div className="status-banner" role="status">{notice}<button type="button" className="small-btn" onClick={() => setNotice("")}>{t("dismiss")}</button></div>}
+      </div>
+
       <div className="main-row">
         <Sidebar
-          tab={tab} setTab={(t) => { setTab(t); if (t === "alerts") data.refresh(); }}
+          tab={tab} setTab={(next) => { changeTab(next); if (next === "alerts") data.refresh(); }}
           trains={data.trains} stations={data.stations} alerts={data.alerts}
           analytics={data.analytics}
+          streamStale={telemetry.stale || !telemetry.connected}
           search={search} setSearch={setSearch} filterQuery={debouncedSearch}
           statusFilter={statusFilter} setStatusFilter={setStatusFilter}
           zoneFilter={zoneFilter} setZoneFilter={setZoneFilter}
@@ -180,7 +266,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
 
         <main className="map-wrap">
           <IndiaVectorMap
-            routes={data.routes} stations={data.stations} zones={data.zones}
+            routes={data.routes} stations={data.stations} zones={data.zones} analytics={data.analytics}
             positions={positions} headings={headings} delays={delays}
             selectedTrain={selectedTrain} selectedStation={selectedStation}
             replayPosition={replayPosition}
@@ -199,8 +285,41 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
               {layer("labels", "Train labels")}
               {layer("boundary", "India boundary")}
               {layer("zoneExtents", "Zone extents", "indicative station hulls, not official boundaries")}
+              {layer("heatmaps", "Delay heatmap", "live DEMO zone delay + recorded bottlenecks")}
               {layer("followSelected", "Camera follow", "track the selected train continuously")}
               <p className="muted">Settings saved in this browser.</p>
+            </div>
+          )}
+          {rulesOpen && (
+            <div className="map-settings-panel rules-panel" aria-label="Configurable alert rules">
+              <h3>Alert rules · DEMO thresholds</h3>
+              <p className="muted">Saved on the backend; invalid values are rejected.</p>
+              {[
+                ["delay_warning_min", "Delay warning (min)"],
+                ["delay_critical_min", "Delay critical (min)"],
+                ["deviation_km", "Route deviation (km)"],
+                ["data_gap_seconds", "Telemetry gap (sec)"],
+              ].map(([key, label]) => (
+                <label className="rule-row" key={key}>
+                  <span>{label}</span>
+                  <input
+                    type="number" min="0" step="any" value={rules[key] ?? ""}
+                    onChange={(e) => setRules((r) => ({ ...r, [key]: Number(e.target.value) }))}
+                  />
+                </label>
+              ))}
+              <button
+                type="button" className="action-btn secondary"
+                onClick={async () => {
+                  try {
+                    const keys = ["delay_warning_min", "delay_critical_min", "deviation_km", "data_gap_seconds"];
+                    const updated = await Promise.all(keys.map((key) => api.updateRule(key, rules[key])));
+                    setRules(updated[updated.length - 1].rules);
+                    setNotice("Alert rules saved.");
+                  } catch { setNotice("Could not save rules — check values and permissions."); }
+                }}
+              >Save rules</button>
+              <a className="small-btn" href={api.exportUrl("json")} download>Export JSON report</a>
             </div>
           )}
         </main>
@@ -212,6 +331,11 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
           onReplay={setReplayPosition} onRaisedAlert={data.refresh}
         />
       </div>
+
+      <AccessibleRailIndex
+        trains={data.trains} stations={data.stations}
+        onSelectTrain={selectTrain} onSelectStation={selectStation}
+      />
 
       <footer className="bottombar">
         <span><b>{ov?.total_trains ?? "—"}</b> trains</span>

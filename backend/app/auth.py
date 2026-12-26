@@ -49,6 +49,9 @@ def verify_jwt(token: str, secret: str) -> dict | None:
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     expected = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
     try:
+        header = json.loads(_b64url_decode(header_b64))
+        if not isinstance(header, dict) or header.get("alg") != "HS256":
+            return None
         actual = _b64url_decode(sig_b64)
         if not hmac.compare_digest(expected, actual):
             return None
@@ -58,7 +61,8 @@ def verify_jwt(token: str, secret: str) -> dict | None:
     if not isinstance(payload, dict):
         return None
     exp = payload.get("exp")
-    if isinstance(exp, (int, float)) and time.time() > float(exp):
+    # A token without a real expiry must not become a permanent credential.
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool) or time.time() >= float(exp):
         return None
     role = payload.get("role", "viewer")
     if role not in _ROLE_RANK:

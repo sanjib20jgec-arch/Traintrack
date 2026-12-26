@@ -227,6 +227,16 @@ def _fmt(dt: datetime) -> str:
     return dt.strftime("%H:%M")
 
 
+def _is_valid_train_number(number: str) -> bool:
+    """Numeric, fits in a signed int32 (the binary frame's train field)."""
+    if not isinstance(number, str) or not number.isdigit():
+        return False
+    try:
+        return -(2**31) <= int(number) <= 2**31 - 1
+    except (ValueError, OverflowError):
+        return False
+
+
 def seed_all(conn: sqlite3.Connection) -> None:
     zone_ids: dict[str, int] = {}
     for code, name in ZONES:
@@ -250,6 +260,12 @@ def seed_all(conn: sqlite3.Connection) -> None:
         )
 
     for number, name, category, stops, zone, avg_speed, start in TRAINS + EXTENDED_TRAINS:
+        # W2: only numeric train numbers fit the binary frame's int32 and the
+        # downstream analytics; skip (never crash) on a malformed code.
+        if not _is_valid_train_number(number):
+            import sys as _sys
+            print(f"  skipping train with non-numeric code: {number!r}", file=_sys.stderr)
+            continue
         missing = [c for c in stops if c not in STATION_BY_CODE]
         if missing:
             raise ValueError(f"Train {number} references unknown stations: {missing}")
@@ -267,11 +283,15 @@ def seed_all(conn: sqlite3.Connection) -> None:
             dep_dt = (arr_dt + timedelta(minutes=2)) if (i and i < len(stops) - 1) else arr_dt
             if i == 0:
                 dep_dt = start_dt
+            # W2 (M4): route_km is the arc length along the *stored* geometry
+            # (schematic here; recomputed after OSM import). It stays consistent
+            # with progress_km regardless of timetable distance_km.
             conn.execute(
                 "INSERT INTO train_stops(train_number, station_code, sequence,"
-                " scheduled_arrival, scheduled_departure, distance_km) VALUES (?, ?, ?, ?, ?, ?)",
+                " scheduled_arrival, scheduled_departure, distance_km, route_km)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (number, code, i + 1, _fmt(arr_dt) if arr_dt else None,
-                 _fmt(dep_dt) if dep_dt else None, round(cum[i], 1)),
+                 _fmt(dep_dt) if dep_dt else None, round(cum[i], 1), round(cum[i], 1)),
             )
         geometry = [[lng, lat] for lat, lng in points]  # GeoJSON order [lng, lat]
         conn.execute(

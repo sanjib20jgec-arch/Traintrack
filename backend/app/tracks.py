@@ -133,3 +133,113 @@ def convex_hull(points: Sequence[Point]) -> list[Point]:
 def points_from_geojson_coords(coords: Iterable[Sequence[float]]) -> list[Point]:
     # GeoJSON is [lng, lat]; our internal points are (lat, lng).
     return [(float(c[1]), float(c[0])) for c in coords]
+
+
+def distance_to_segment(p: Point, a: Point, b: Point) -> float:
+    """Shortest distance (km) from point `p` to segment a-b."""
+    # Project p onto the great-circle-approximated segment using a local planar
+    # projection around `a` (good enough at rail-segment scales < ~500 km).
+    if a == b:
+        return haversine_km(p, a)
+    # Use lat/lng as a local plane scaled by cos(lat) for longitude.
+    lat_scale = math.cos(math.radians(a[0])) or 1e-9
+    ax, ay = a[1] * lat_scale, a[0]
+    bx, by = b[1] * lat_scale, b[0]
+    px, py = p[1] * lat_scale, p[0]
+    dx, dy = bx - ax, by - ay
+    seg2 = dx * dx + dy * dy
+    if seg2 == 0:
+        return haversine_km(p, a)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / seg2))
+    proj = (ax + t * dx, ay + t * dy)
+    # Convert the projected planar point back to (lat, lng) for the haversine.
+    proj_ll = (proj[1], proj[0] / lat_scale)
+    return haversine_km(p, proj_ll)
+
+
+def distance_to_polyline(p: Point, points: Sequence[Point]) -> float:
+    """Shortest distance (km) from `p` to the polyline `points`."""
+    if not points:
+        return float("inf")
+    if len(points) == 1:
+        return haversine_km(p, points[0])
+    return min(distance_to_segment(p, points[i - 1], points[i]) for i in range(1, len(points)))
+
+
+def max_segment_km(points: Sequence[Point]) -> float:
+    """Longest single segment in the polyline (km)."""
+    if len(points) < 2:
+        return 0.0
+    return max(haversine_km(points[i - 1], points[i]) for i in range(1, len(points)))
+
+
+def point_in_india(lat: float, lng: float) -> bool:
+    """Coarse bounding box for the Indian railway network (incl. a margin)."""
+    return 6.0 <= lat <= 36.0 and 68.0 <= lng <= 98.0
+
+
+def is_valid_coordinate(point: Point) -> bool:
+    """Finite coordinates inside the deliberately broad India railway bbox."""
+    try:
+        lat, lng = float(point[0]), float(point[1])
+    except (TypeError, ValueError, IndexError):
+        return False
+    return math.isfinite(lat) and math.isfinite(lng) and point_in_india(lat, lng)
+
+
+def route_geometry_issues(
+    points: Sequence[Point], max_segment_km: float = 250.0
+) -> list[str]:
+    """Return human-readable geometry validation errors (empty when valid).
+
+    OSM is untrusted input: malformed vertices and implausibly long jumps must
+    demote a leg to its schematic fallback instead of becoming a green "OSM"
+    route that appears authoritative.
+    """
+    issues: list[str] = []
+    if len(points) < 2:
+        return ["route has fewer than two vertices"]
+    for i, point in enumerate(points):
+        if not is_valid_coordinate(point):
+            issues.append(f"vertex {i} is outside India or non-finite")
+    for i in range(1, len(points)):
+        if not (is_valid_coordinate(points[i - 1]) and is_valid_coordinate(points[i])):
+            continue
+        length = haversine_km(points[i - 1], points[i])
+        if length > max_segment_km:
+            issues.append(f"segment {i - 1}->{i} is {length:.1f} km")
+    return issues
+
+
+def nearest_arc_distance(points: Sequence[Point], target: Point) -> float:
+    """Arc distance of the closest point on a polyline to ``target``.
+
+    This is used to keep each stop's ``route_km`` on the same basis as the
+    simulator's ``progress_km`` after OSM geometry replaces a straight line.
+    """
+    if not points:
+        return 0.0
+    if len(points) == 1:
+        return 0.0
+    cum = cumulative_lengths(points)
+    best_distance = float("inf")
+    best_arc = 0.0
+    for i in range(1, len(points)):
+        a, b = points[i - 1], points[i]
+        seg_len = cum[i] - cum[i - 1]
+        if seg_len <= 0:
+            continue
+        # Local equirectangular projection, consistent with distance_to_segment.
+        lat_scale = math.cos(math.radians(a[0])) or 1e-9
+        ax, ay = a[1] * lat_scale, a[0]
+        bx, by = b[1] * lat_scale, b[0]
+        px, py = target[1] * lat_scale, target[0]
+        dx, dy = bx - ax, by - ay
+        denom = dx * dx + dy * dy
+        t = 0.0 if denom == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / denom))
+        projected = (ay + t * dy, (ax + t * dx) / lat_scale)
+        distance = haversine_km(target, projected)
+        if distance < best_distance:
+            best_distance = distance
+            best_arc = cum[i - 1] + t * seg_len
+    return best_arc

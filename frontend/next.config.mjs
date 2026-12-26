@@ -6,7 +6,13 @@ const nextConfig = {
   // Otherwise, Next.js App Router /api/v1/* routes serve the unified webapp.
   async rewrites() {
     if (!backend) return [];
-    return [{ source: "/api/v1/:path*", destination: `${backend}/api/v1/:path*` }];
+    // API route handlers exist in the standalone demo. beforeFiles is required
+    // when a real backend is configured; otherwise those local handlers win.
+    return {
+      beforeFiles: [{ source: "/api/v1/:path*", destination: `${backend}/api/v1/:path*` }],
+      afterFiles: [],
+      fallback: [],
+    };
   },
 };
 export default nextConfig;
