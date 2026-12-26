@@ -9,21 +9,34 @@ import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import { api } from "../lib/api";
 import { mergeHeadings, mergePositions } from "../lib/positions";
 import type { LatLng, StationDetail, TrainDetail } from "../lib/types";
-import type { MapSettings } from "./map/CesiumGlobe";
+import type { MapSettings } from "./map/IndiaVectorMap";
 
-const CesiumGlobe = dynamic(() => import("./map/CesiumGlobe"), { ssr: false });
+const IndiaVectorMap = dynamic(() => import("./map/IndiaVectorMap"), { ssr: false });
 
 const DEFAULT_SETTINGS: MapSettings = {
-  routes: true, stations: true, labels: true, boundary: true,
-  zoneExtents: false, trainModels: false, station3d: false,
-  followSelected: false, imagery: "esri",
+  routes: true,
+  stations: true,
+  labels: true,
+  boundary: true,
+  zoneExtents: false,
+  followSelected: false,
 };
 const SETTINGS_KEY = "br3d-map-settings";
 
 function loadSettings(): MapSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (raw) {
+      const p = JSON.parse(raw) as Record<string, unknown>;
+      return {
+        routes: typeof p.routes === "boolean" ? p.routes : DEFAULT_SETTINGS.routes,
+        stations: typeof p.stations === "boolean" ? p.stations : DEFAULT_SETTINGS.stations,
+        labels: typeof p.labels === "boolean" ? p.labels : DEFAULT_SETTINGS.labels,
+        boundary: typeof p.boundary === "boolean" ? p.boundary : DEFAULT_SETTINGS.boundary,
+        zoneExtents: typeof p.zoneExtents === "boolean" ? p.zoneExtents : DEFAULT_SETTINGS.zoneExtents,
+        followSelected: typeof p.followSelected === "boolean" ? p.followSelected : DEFAULT_SETTINGS.followSelected,
+      };
+    }
   } catch { /* ignore */ }
   return DEFAULT_SETTINGS;
 }
@@ -166,7 +179,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
         />
 
         <main className="map-wrap">
-          <CesiumGlobe
+          <IndiaVectorMap
             routes={data.routes} stations={data.stations} zones={data.zones}
             positions={positions} headings={headings} delays={delays}
             selectedTrain={selectedTrain} selectedStation={selectedStation}
@@ -186,15 +199,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
               {layer("labels", "Train labels")}
               {layer("boundary", "India boundary")}
               {layer("zoneExtents", "Zone extents", "indicative station hulls, not official boundaries")}
-              {layer("trainModels", "3D train models", "procedural loco+coaches by category, exaggerated scale")}
-              {layer("station3d", "3D station blocks", "zoom in to see")}
               {layer("followSelected", "Camera follow", "track the selected train continuously")}
-              <h3>Basemap</h3>
-              <select className="select-input" value={settings.imagery}
-                onChange={(e) => setSettings((s) => ({ ...s, imagery: e.target.value as MapSettings["imagery"] }))}>
-                <option value="esri">Esri World Imagery</option>
-                <option value="osm">OpenStreetMap</option>
-              </select>
               <p className="muted">Settings saved in this browser.</p>
             </div>
           )}
@@ -222,7 +227,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
           </>
         )}
         <span className="spacer" />
-        <span>Reference data: RailGrid India snapshot 2026.12.15 (Datameet stations · eRail train catalogue) · Geometry © OpenStreetMap contributors (schematic until OSM import) · Imagery: Esri World Imagery · CesiumJS</span>
+        <span>Reference data: RailGrid India snapshot 2026.12.15 (Datameet stations · eRail train catalogue) · Geometry © OpenStreetMap contributors (schematic until OSM import)</span>
       </footer>
     </div>
   );
