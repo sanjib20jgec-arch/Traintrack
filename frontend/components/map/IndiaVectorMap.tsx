@@ -236,7 +236,7 @@ export default function IndiaVectorMap(p: Props) {
           centerLng: pos.lng,
           zoom: Math.max(vpRef.current.zoom, 4.5),
         });
-        prevFollowPosRef.current = { ...pos };
+        prevFollowPosRef.current = null;
         return;
       }
     }
@@ -345,12 +345,14 @@ export default function IndiaVectorMap(p: Props) {
         displayPosRef.current.set(num, { lat, lng });
       });
 
-      // 3. Continuous followSelected tracking (when not dragging or flying)
+      // 3. Continuous followSelected tracking (only when zoomed in and not dragging/pinching/flying)
       if (
         settings.followSelected &&
         curProps.selectedTrain &&
         !dragRef.current.active &&
-        !flyTargetRef.current
+        !pinchRef.current.active &&
+        !flyTargetRef.current &&
+        vpRef.current.zoom >= 2.0
       ) {
         const fp = displayPosRef.current.get(curProps.selectedTrain);
         if (fp) {
@@ -367,6 +369,8 @@ export default function IndiaVectorMap(p: Props) {
           }
           prevFollowPosRef.current = { ...fp };
         }
+      } else {
+        prevFollowPosRef.current = null;
       }
 
       const vp = vpRef.current;
@@ -549,6 +553,7 @@ export default function IndiaVectorMap(p: Props) {
         let selectedStPt: { code: string; x: number; y: number } | null = null;
 
         ctx.save();
+        ctx.beginPath();
         for (const s of curProps.stations) {
           const pt = latLngToScreen(s.latitude, s.longitude, vp, width, height);
           if (pt.x < -20 || pt.x > width + 20 || pt.y < -20 || pt.y > height + 20) continue;
@@ -558,19 +563,21 @@ export default function IndiaVectorMap(p: Props) {
             continue;
           }
 
-          ctx.beginPath();
+          ctx.moveTo(pt.x + dotRadius, pt.y);
           ctx.arc(pt.x, pt.y, dotRadius, 0, Math.PI * 2);
-          ctx.fillStyle = "#22d3ee";
-          ctx.fill();
-          ctx.lineWidth = 1;
-          ctx.strokeStyle = "#040c18";
-          ctx.stroke();
 
           if (showStationLabels) {
             const dx = pt.x - width * 0.5;
             const dy = pt.y - height * 0.5;
             visibleForLabels.push({ code: s.code, x: pt.x, y: pt.y, distSq: dx * dx + dy * dy });
           }
+        }
+        ctx.fillStyle = "#22d3ee";
+        ctx.fill();
+        if (vp.zoom >= 2.5) {
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = "#040c18";
+          ctx.stroke();
         }
 
         // Draw zoom-gated station code labels (capped + grid-deconflicted)
@@ -888,6 +895,7 @@ export default function IndiaVectorMap(p: Props) {
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
       />
 
       <div className="map-zoom-controls" aria-label="Map zoom controls">
