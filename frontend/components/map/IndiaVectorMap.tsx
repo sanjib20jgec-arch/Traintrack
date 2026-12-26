@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   clampViewport,
   DEFAULT_VIEWPORT,
@@ -141,7 +141,6 @@ export default function IndiaVectorMap(p: Props) {
   const vpRef = useRef<ViewportState>({ ...DEFAULT_VIEWPORT });
   const flyTargetRef = useRef<ViewportState | null>(null);
   const boundaryRingsRef = useRef<Ring[]>([]);
-  const [boundaryLoaded, setBoundaryLoaded] = useState(false);
 
   // Live LERP state for train positions
   const targetPosRef = useRef<Map<string, LatLng>>(new Map());
@@ -187,7 +186,6 @@ export default function IndiaVectorMap(p: Props) {
         const data = await res.json();
         if (cancelled) return;
         boundaryRingsRef.current = extractPolygonRings(data);
-        setBoundaryLoaded((v) => !v);
       } catch {
         // Boundary overlay is optional
       }
@@ -683,33 +681,39 @@ export default function IndiaVectorMap(p: Props) {
 
     raf = requestAnimationFrame(drawFrame);
     return () => cancelAnimationFrame(raf);
-  }, [boundaryLoaded]);
+  }, []);
 
   // --- Interaction Handlers ---
 
-  const handleWheel = useCallback((e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    flyTargetRef.current = null;
 
-    const rect = canvas.getBoundingClientRect();
-    const cx = e.clientX - rect.left;
-    const cy = e.clientY - rect.top;
-    const { width, height } = sizeRef.current;
-    const vp = vpRef.current;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      flyTargetRef.current = null;
 
-    const factor = Math.exp(-e.deltaY * 0.0015);
-    const nextZoom = clampViewport({ ...vp, zoom: vp.zoom * factor }).zoom;
+      const rect = canvas.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const { width, height } = sizeRef.current;
+      const vp = vpRef.current;
 
-    const geoBefore = screenToLatLng(cx, cy, vp, width, height);
-    const geoAfter = screenToLatLng(cx, cy, { ...vp, zoom: nextZoom }, width, height);
+      const factor = Math.exp(-e.deltaY * 0.0015);
+      const nextZoom = clampViewport({ ...vp, zoom: vp.zoom * factor }).zoom;
 
-    vpRef.current = clampViewport({
-      centerLat: vp.centerLat + (geoBefore.lat - geoAfter.lat),
-      centerLng: vp.centerLng + (geoBefore.lng - geoAfter.lng),
-      zoom: nextZoom,
-    });
+      const geoBefore = screenToLatLng(cx, cy, vp, width, height);
+      const geoAfter = screenToLatLng(cx, cy, { ...vp, zoom: nextZoom }, width, height);
+
+      vpRef.current = clampViewport({
+        centerLat: vp.centerLat + (geoBefore.lat - geoAfter.lat),
+        centerLng: vp.centerLng + (geoBefore.lng - geoAfter.lng),
+        zoom: nextZoom,
+      });
+    };
+
+    canvas.addEventListener("wheel", handleWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", handleWheel);
   }, []);
 
   const handleMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -877,7 +881,6 @@ export default function IndiaVectorMap(p: Props) {
       <canvas
         ref={canvasRef}
         className="india-map-canvas"
-        onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
