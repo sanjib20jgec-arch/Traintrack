@@ -43,6 +43,9 @@ def predict_stop(
     Missing geometry or unusable numeric state is explicitly unavailable.
     """
     current = _now(now)
+    if "delay_minutes" in getattr(lt, "telemetry_missing", set()):
+        # A missing upstream delay is unknown, not a zero-delay observation.
+        return _unavailable_eta()
     try:
         points = lt.points
         target = float(target_route_km)

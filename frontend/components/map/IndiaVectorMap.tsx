@@ -31,9 +31,9 @@ interface Props {
   zones: ZoneInfo[];
   analytics?: Analytics | null;
   positions: Map<string, LatLng>;
-  headings: Map<string, number>;
-  /** train_number -> delay minutes (running orange, delayed >=30m red) */
-  delays: Map<string, number>;
+  headings: Map<string, number | null>;
+  /** train_number -> delay minutes; null means unknown, not on-time. */
+  delays: Map<string, number | null>;
   selectedTrain: string | null;
   selectedStation: string | null;
   replayPosition: (LatLng & { train_number: string }) | null;
@@ -738,15 +738,18 @@ export default function IndiaVectorMap(p: Props) {
         const pt = latLngToScreen(pos.lat, pos.lng, vp, width, height);
         if (pt.x < -24 || pt.x > width + 24 || pt.y < -24 || pt.y > height + 24) return;
 
-        const heading = curProps.headings.get(num) ?? 0;
-        const delay = curProps.delays.get(num) ?? 0;
+        const headingValue = curProps.headings.get(num);
+        const heading = typeof headingValue === "number" ? headingValue : 0;
+        const delay = curProps.delays.get(num);
+        const delayKnown = typeof delay === "number";
+        const delayed = typeof delay === "number" && delay >= 30;
         if (num === curProps.selectedTrain) {
-          selectedTrainDraw = { num, x: pt.x, y: pt.y, heading, delayed: delay >= 30 };
+          selectedTrainDraw = { num, x: pt.x, y: pt.y, heading, delayed };
           return;
         }
 
-        const fill = delay >= 30 ? palette.red : palette.orange;
-        drawChevron(ctx, pt.x, pt.y, heading, baseSize, fill, false, palette, delay >= 30);
+        const fill = !delayKnown ? palette.muted : delayed ? palette.red : palette.orange;
+        drawChevron(ctx, pt.x, pt.y, heading, baseSize, fill, false, palette, delayed);
 
         if (settings.labels && vp.zoom >= 2.0) {
           labelTrains.push({ num, x: pt.x, y: pt.y, selected: false });

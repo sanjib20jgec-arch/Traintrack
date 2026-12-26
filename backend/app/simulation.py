@@ -2,9 +2,10 @@
 
 A 2-second tick advances every train along its (schematic) route geometry,
 records a simulated observation, and broadcasts 16-byte binary frames
-`[train:int32][lng*1e5:int32][lat*1e5:int32][heading*100:uint16][delay:uint16]`
+`[train:int32][lng*1e5:int32][lat*1e5:int32][heading*100:uint16][delay:int16]`
 (big-endian) to WebSocket subscribers. This is simulated telemetry
-generated locally — NOT an NTES/Indian Railways live feed.
+generated locally — NOT an NTES/Indian Railways live feed. When an authorized
+feed is active, the hub serves its separate snapshot instead of simulator ticks.
 
 W1/W2 hardening in this module:
 - `tick(seconds=None)` derives the elapsed interval from the *measured* wall
@@ -24,12 +25,21 @@ import math
 import random
 import sqlite3
 import struct
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from .tracks import cumulative_lengths, is_valid_coordinate, position_at
 
-FRAME = struct.Struct(">iiiHH")  # 16 bytes
+# The delay is signed so early trains retain their negative delay instead of
+# being collapsed to zero. The field remains 16 bytes wide; positive values
+# have the same byte representation as the previous unsigned field.
+FRAME = struct.Struct(">iiiHh")  # 16 bytes
+# The binary protocol has no nullable fields. Reserve these values for an
+# authorized observation that did not supply heading/delay; normal DEMO values
+# never use them. Clients must render them as unknown, not as zero.
+UNKNOWN_HEADING = 0xFFFF
+UNKNOWN_DELAY = -32768
 
 
 def is_wire_compatible_train_number(value: object) -> bool:
@@ -68,19 +78,37 @@ DEVIATION_KM = 3.0             # off-route by more than this (away from a stop)
 DELAY_SPIKE_MIN = 45           # delay jump in a single tick => spike
 
 
-def encode_frame(train_number: str, lng: float, lat: float, heading: float, delay: int) -> bytes:
+def encode_frame(
+    train_number: str,
+    lng: float,
+    lat: float,
+    heading: float | None,
+    delay: int | float | None,
+) -> bytes:
+    heading_value = (
+        UNKNOWN_HEADING if heading is None
+        else int(round((heading % 360.0) * 100)) % 36000
+    )
+    delay_value = (
+        UNKNOWN_DELAY if delay is None
+        else max(UNKNOWN_DELAY + 1, min(32767, int(delay)))
+    )
     return FRAME.pack(
         int(train_number),
         int(round(lng * 100_000)),
         int(round(lat * 100_000)),
-        int(round((heading % 360.0) * 100)) % 36000,
-        max(0, min(65535, int(delay))),
+        heading_value,
+        delay_value,
     )
 
 
-def decode_frame(data: bytes) -> tuple[int, int, int, int, int]:
+def decode_frame(data: bytes) -> tuple[int, int, int, int | None, int | None]:
     train, lng, lat, heading, delay = FRAME.unpack(data[:16])
-    return train, lng, lat, heading, delay
+    return (
+        train, lng, lat,
+        None if heading == UNKNOWN_HEADING else heading,
+        None if delay == UNKNOWN_DELAY else delay,
+    )
 
 
 @dataclass
@@ -109,7 +137,20 @@ class LiveTrain:
     stalled_ticks: int = 0
     dwell_ticks: int = 0
     near_stop: bool = False
+    # Expected destination-to-origin trip wraps are not teleport anomalies.
+    wrapped: bool = False
     anomaly_types: list[str] = field(default_factory=list)
+    # Provenance is per train so an authorized observation can never be
+    # silently presented as simulator-generated telemetry.
+    source: str = "simulator"
+    # Optional upstream fields are kept as unknown rather than replaced with
+    # simulator values. The numeric attributes remain numeric internally for
+    # simulator calculations; serializers use this set to emit nulls/sentinels.
+    telemetry_missing: set[str] = field(default_factory=set)
+    # "ingestion" means the provider omitted observed_at. In that case the
+    # fetch time is retained for diagnostics but is not called observation
+    # freshness.
+    timestamp_source: str = "simulator"
 
     @property
     def route_progress(self) -> float:
@@ -117,12 +158,16 @@ class LiveTrain:
 
     @property
     def status(self) -> str:
+        if "delay_minutes" in self.telemetry_missing:
+            return "unknown"
         if self.delay_minutes >= 30:
             return "delayed"
         return "running"
 
     @property
     def freshness(self) -> str:
+        if self.timestamp_source == "ingestion":
+            return "unknown"
         age = (datetime.now(timezone.utc) - self.last_seen).total_seconds()
         if age <= 10:
             return "fresh"
@@ -134,6 +179,15 @@ class LiveTrain:
 class TelemetryHub:
     def __init__(self) -> None:
         self.trains: dict[str, LiveTrain] = {}
+        # Authorized feed snapshots are kept separate from the DEMO simulator.
+        # This prevents a simulator tick from overwriting a live position.
+        self.feed_trains: dict[str, LiveTrain] = {}
+        self.live_mode = False
+        self.last_feed_at: datetime | None = None
+        # Feed polling runs in a worker thread while FastAPI broadcasts on the
+        # event loop. Snapshots are replaced (never mutated in place), and this
+        # lock makes the mode/dictionary handoff atomic to readers.
+        self.lock = threading.RLock()
         self.subscribers: set[asyncio.Queue] = set()
         self.tick_count = 0
         self.last_tick_at: datetime | None = None
@@ -166,7 +220,9 @@ class TelemetryHub:
 
     # --- warm-restart state -------------------------------------------------
     def save_state(self, conn: sqlite3.Connection) -> None:
-        if not self.trains:
+        # Feed observations are archived by the ingestion path. Do not restore
+        # them as simulator progress after a restart.
+        if self.live_mode or not self.trains:
             return
         now = datetime.now(timezone.utc).isoformat()
         conn.executemany(
@@ -179,6 +235,8 @@ class TelemetryHub:
         conn.commit()
 
     def restore_state(self, conn: sqlite3.Connection) -> int:
+        if self.live_mode:
+            return 0
         rows = conn.execute("SELECT * FROM hub_state").fetchall()
         if not rows:
             return 0
@@ -205,8 +263,8 @@ class TelemetryHub:
     def load(self, conn: sqlite3.Connection) -> None:
         self.trains = {}
         rows = conn.execute(
-            "SELECT t.train_number, t.avg_speed_kmh, g.geometry_json FROM trains t"
-            " JOIN route_geometry g ON g.train_number = t.train_number"
+            "SELECT t.train_number, t.avg_speed_kmh, g.geometry_json, g.source"
+            " FROM trains t JOIN route_geometry g ON g.train_number = t.train_number"
         ).fetchall()
         stops_by_train: dict[str, list[float]] = {}
         for r in conn.execute(
@@ -219,6 +277,10 @@ class TelemetryHub:
             )
         for i, row in enumerate(rows):
             raw_number = str(row["train_number"])
+            if row["source"] == "authorized-feed":
+                # Live metadata/observations are restored by the feed poller,
+                # never by running the DEMO simulator over them.
+                continue
             if not is_wire_compatible_train_number(raw_number):
                 # The 16-byte wire format has an int32 train field. Never emit
                 # a corrupt frame for an invalid imported identifier.
@@ -266,10 +328,18 @@ class TelemetryHub:
         self.last_dt_min = dt_min
         self.tick_count += 1
         self.last_tick_at = now
+        if self.live_mode:
+            # The authorized feed is authoritative in live mode. Keep the
+            # loop heartbeat, but never advance or re-place feed trains.
+            return
         for lt in self.trains.values():
             self._tick_train(lt, dt_min)
 
     def _tick_train(self, lt: LiveTrain, dt_min: float) -> None:
+        if lt.source == "authorized-feed":
+            lt.wrapped = False
+            return
+        lt.wrapped = False
         lt.prev_lat, lt.prev_lng = lt.lat, lt.lng
         lt.prev_progress_km = lt.progress_km
         lt.prev_delay_minutes = lt.delay_minutes
@@ -288,6 +358,7 @@ class TelemetryHub:
                 lt.progress_km = 0.0
                 lt.delay_minutes = lt.rng.choice([0, 0, 2, 5, 10])
                 wrapped = True
+        lt.wrapped = wrapped
         self._advance_delay(lt, dt_min)
         self._update_anomaly_bookkeeping(lt, dt_min, wrapped)
         lt.last_seen = self.last_tick_at  # type: ignore[assignment]
@@ -326,17 +397,47 @@ class TelemetryHub:
             delay += lt.rng.uniform(*DELAY_INCIDENT_JUMP)
         lt.delay_minutes = max(float(DELAY_FLOOR), min(float(DELAY_CEIL), delay))
 
+    @property
+    def feed_pending(self) -> bool:
+        """True when live mode is reserved but no valid snapshot has arrived."""
+        return self.live_mode and self.last_feed_at is None
+
+    def replace_feed_snapshot(
+        self, trains: dict[str, LiveTrain], fetched_at: datetime
+    ) -> None:
+        """Atomically publish a complete, immutable-by-convention feed snapshot.
+
+        The input dictionary and its LiveTrain objects are newly built by the
+        ingestion adapter. Readers can therefore keep using an older snapshot
+        without seeing a half-updated train or a mixture of two fleets.
+        """
+        with self.lock:
+            self.feed_trains = dict(trains)
+            self.live_mode = True
+            self.last_feed_at = fetched_at
+
     def snapshot(self) -> list[LiveTrain]:
-        return [self.trains[k] for k in sorted(self.trains)]
+        with self.lock:
+            active = self.feed_trains if self.live_mode else self.trains
+            # Iterate values from one dictionary object. A concurrent snapshot
+            # replacement swaps dictionaries instead of mutating this one.
+            return sorted(active.values(), key=lambda lt: lt.train_number)
 
     def get(self, train_number: str) -> LiveTrain | None:
-        return self.trains.get(str(train_number))
+        with self.lock:
+            active = self.feed_trains if self.live_mode else self.trains
+            return active.get(str(train_number))
 
     def encode_all(self) -> bytes:
-        return b"".join(
-            encode_frame(lt.train_number, lt.lng, lt.lat, lt.heading, lt.delay_minutes)
-            for lt in self.snapshot()
-        )
+        frames = []
+        for lt in self.snapshot():
+            missing = lt.telemetry_missing
+            heading = None if "heading" in missing else lt.heading
+            delay = None if "delay_minutes" in missing else lt.delay_minutes
+            frames.append(encode_frame(
+                lt.train_number, lt.lng, lt.lat, heading, delay,
+            ))
+        return b"".join(frames)
 
     async def broadcast(self, payload: bytes) -> None:
         for q in list(self.subscribers):
@@ -347,17 +448,21 @@ class TelemetryHub:
 
 
 def live_dict(lt: LiveTrain) -> dict:
+    missing = lt.telemetry_missing
     return {
         "train_number": lt.train_number,
         "current_location": {"lat": lt.lat, "lng": lt.lng},
-        "speed_kmh": round(lt.speed_kmh, 1),
-        "heading": round(lt.heading, 1),
-        "delay_minutes": int(lt.delay_minutes),
+        "speed_kmh": None if "speed_kmh" in missing else round(lt.speed_kmh, 1),
+        "heading": None if "heading" in missing else round(lt.heading, 1),
+        "delay_minutes": None if "delay_minutes" in missing else int(lt.delay_minutes),
         "route_progress": round(lt.route_progress, 4),
         "progress_km": round(lt.progress_km, 1),
         "total_km": round(lt.total_km, 1),
         "status": lt.status,
         "data_freshness": lt.freshness,
         "last_updated": lt.last_seen.isoformat(),
+        "timestamp_source": lt.timestamp_source,
+        "telemetry_missing": sorted(missing),
         "anomaly_types": list(lt.anomaly_types),
+        "source": lt.source,
     }

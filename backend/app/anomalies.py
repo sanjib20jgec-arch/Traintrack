@@ -54,7 +54,7 @@ def detect_train_anomalies(
     r = rules or {}
 
     # --- teleport: implausible single-tick movement ---
-    if lt.prev_lat and lt.prev_lng:
+    if not lt.wrapped and lt.prev_lat and lt.prev_lng:
         moved = haversine_km((lt.prev_lat, lt.prev_lng), (lt.lat, lt.lng))
         plausible = max(lt.avg_speed_kmh, 1.0) * (dt_min / 60.0) * float(
             r.get("teleport_factor", TELEPORT_FACTOR)
@@ -77,7 +77,9 @@ def detect_train_anomalies(
             found.append("deviation")
 
     # --- delay_spike: implausible single-tick delay jump ---
-    if lt.delay_minutes - lt.prev_delay_minutes >= float(r.get("delay_spike_min", DELAY_SPIKE_MIN)):
+    if ("delay_minutes" not in lt.telemetry_missing
+            and lt.delay_minutes - lt.prev_delay_minutes
+            >= float(r.get("delay_spike_min", DELAY_SPIKE_MIN))):
         found.append("delay_spike")
 
     # A missing heartbeat is different from a train that is merely stationary.

@@ -10,15 +10,18 @@ export interface TrainListItem {
   avg_speed_kmh: number;
   status: string;
   current_location: LatLng | null;
-  speed_kmh: number;
-  heading: number;
-  delay_minutes: number;
+  speed_kmh: number | null;
+  heading: number | null;
+  delay_minutes: number | null;
   route_progress: number;
   progress_km: number;
   total_km: number;
   data_freshness: string;
   last_updated: string | null;
   anomaly_types?: string[];
+  source?: string;
+  timestamp_source?: string;
+  telemetry_missing?: string[];
 }
 
 export interface TrainStop {
@@ -80,7 +83,7 @@ export interface StationTrainEntry {
   origin: string; destination: string;
   scheduled_arrival: string | null; scheduled_departure: string | null;
   estimated_arrival: string | null; estimated_departure: string | null;
-  delay_minutes: number; eta_minutes: number | null; status: string;
+  delay_minutes: number | null; eta_minutes: number | null; status: string;
   predicted_eta_minutes?: number | null;
   predicted_delay_minutes?: number | null;
   predicted_arrival?: string | null;
@@ -110,30 +113,31 @@ export interface RouteGeometry {
 
 export interface Overview {
   total_trains: number; running_trains: number; delayed_trains: number;
-  average_delay_minutes: number; max_delay_minutes: number; on_time_pct: number;
+  average_delay_minutes: number | null; max_delay_minutes: number | null; on_time_pct: number | null;
+  delay_known_count?: number; delay_unknown_count?: number;
   total_stations: number; total_zones: number; total_divisions: number;
   data_freshness: Record<string, number>;
-  zone_breakdown: { code: string; trains: number; running: number; delayed: number; avg_delay_minutes: number }[];
+  zone_breakdown: { code: string; trains: number; running: number; delayed: number; avg_delay_minutes: number | null }[];
   anomaly_counts?: Record<string, number>;
   mode: string;
 }
 
 export interface Analytics {
   delay_distribution: { label: string; count: number }[];
-  punctuality: { on_time_pct: number; average_delay_minutes: number; max_delay_minutes: number };
+  punctuality: { on_time_pct: number | null; average_delay_minutes: number | null; max_delay_minutes: number | null; delay_known_count?: number; delay_unknown_count?: number };
   zone_distribution: { zone: string; trains: number }[];
   category_distribution: { category: string; trains: number }[];
   station_traffic: { code: string; name: string; trains: number }[];
   data_freshness: Record<string, number>;
-  corridors?: { origin: string; destination: string; trains: number; average_delay_minutes: number; max_delay_minutes: number; on_time_pct: number }[];
-  bottleneck_stations?: { code: string; name?: string; trains: number; delayed_trains: number; average_delay_minutes: number; latitude?: number; longitude?: number }[];
-  delay_heatmap?: { zone: string; trains: number; average_delay_minutes: number; max_delay_minutes: number; intensity: string }[];
+  corridors?: { origin: string; destination: string; trains: number; average_delay_minutes: number | null; max_delay_minutes: number | null; on_time_pct: number | null; delay_known_count?: number }[];
+  bottleneck_stations?: { code: string; name?: string; trains: number; delayed_trains: number; average_delay_minutes: number | null; delay_known_count?: number; latitude?: number; longitude?: number }[];
+  delay_heatmap?: { zone: string; trains: number; average_delay_minutes: number | null; max_delay_minutes: number | null; intensity: string }[];
   punctuality_trend?: { hour: string; average_delay_minutes: number; observations: number }[];
   analytics_basis?: string;
 }
 
 export interface LiveFrame extends LatLng {
-  train_number: string; heading: number; delay_minutes: number;
+  train_number: string; heading: number | null; delay_minutes: number | null;
   received_at?: string;
 }
 
@@ -159,6 +163,12 @@ export interface FeedStats {
   stations_in_db: number;
   simulated_trains: number;
   imported_at: string | null;
+  mode?: string;
+  live_available?: boolean;
+  live_train_count?: number | null;
+  live_last_feed_at?: string | null;
+  live_data_freshness?: Record<string, number> | null;
+  count_basis?: string;
   detail?: string;
 }
 

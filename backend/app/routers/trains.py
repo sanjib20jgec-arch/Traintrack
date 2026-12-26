@@ -23,18 +23,25 @@ def historical(
     hub: TelemetryHub = Depends(get_hub),
 ):
     # Defined before /{train_number} so "historical" is not treated as a number.
+    # Never join DEMO observations into an authorized-feed replay. Feed rows
+    # deliberately have no simulator run ID; live history is selected by source.
+    source = "authorized-feed" if hub.live_mode else "simulator"
+    run_id = "" if hub.live_mode else (sim_run_id or hub.sim_run_id)
     with db_session() as conn:
         if not conn.execute(
             "SELECT 1 FROM trains WHERE train_number = ?", (train_number,)
-        ).fetchone():
+        ).fetchone() or (hub.live_mode and hub.get(train_number) is None):
             raise HTTPException(404, f"Train {train_number} not found")
         if at:
             try:
-                return replay_at(conn, train_number, at, sim_run_id or hub.sim_run_id)
+                return replay_at(
+                    conn, train_number, at, run_id or None, source=source,
+                )
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         return historical_session(
-            conn, hub.get(train_number), train_number, minutes, sim_run_id or hub.sim_run_id
+            conn, hub.get(train_number), train_number, minutes,
+            run_id or None, source=source,
         )
 
 
@@ -76,6 +83,13 @@ def list_trains(
     if freshness:
         where.append("LOWER(COALESCE(ls.freshness, 'unknown')) = LOWER(?)")
         params.append(freshness)
+    if not hub.live_mode:
+        # Reference-only rows (including rows without geometry) remain visible
+        # in DEMO, but rows created solely for an authorized feed do not.
+        where.append(
+            "NOT EXISTS (SELECT 1 FROM route_geometry fg"
+            " WHERE fg.train_number = t.train_number AND fg.source = 'authorized-feed')"
+        )
     where_sql = " WHERE " + " AND ".join(where) if where else ""
     sort_columns = {
         "train_number": "t.train_number",
@@ -95,11 +109,16 @@ def list_trains(
         )
         conn.executemany(
             "INSERT INTO temp.live_train_state VALUES (?, ?, ?, ?, ?, ?)",
-            [(lt.train_number, lt.delay_minutes, lt.speed_kmh, lt.route_progress,
-              lt.status, lt.freshness) for lt in hub.snapshot()],
+            [(
+                lt.train_number,
+                None if "delay_minutes" in lt.telemetry_missing else lt.delay_minutes,
+                None if "speed_kmh" in lt.telemetry_missing else lt.speed_kmh,
+                lt.route_progress, lt.status, lt.freshness,
+            ) for lt in hub.snapshot()],
         )
+        join_type = "JOIN" if hub.live_mode else "LEFT JOIN"
         from_sql = (
-            " FROM trains t LEFT JOIN temp.live_train_state ls"
+            f" FROM trains t {join_type} temp.live_train_state ls"
             " ON ls.train_number = t.train_number"
         )
         total = conn.execute(
@@ -120,7 +139,7 @@ def train_detail(train_number: str, hub: TelemetryHub = Depends(get_hub)):
         row = conn.execute(
             "SELECT * FROM trains WHERE train_number = ?", (train_number,)
         ).fetchone()
-        if row is None:
+        if row is None or (hub.live_mode and hub.get(train_number) is None):
             raise HTTPException(404, f"Train {train_number} not found")
         item = train_item(row, hub)
         lt = hub.get(train_number)
@@ -141,10 +160,12 @@ def train_detail(train_number: str, hub: TelemetryHub = Depends(get_hub)):
             "SELECT geometry_json, source FROM route_geometry WHERE train_number = ?",
             (train_number,),
         ).fetchone()
+        trajectory_source = "authorized-feed" if hub.live_mode else "simulator"
         traj_rows = conn.execute(
             "SELECT latitude, longitude, speed_kmh, heading, delay_minutes, observed_at"
-            " FROM observations WHERE train_number = ? ORDER BY observed_at DESC LIMIT 60",
-            (train_number,),
+            " FROM observations WHERE train_number = ? AND source = ?"
+            " ORDER BY observed_at DESC LIMIT 60",
+            (train_number, trajectory_source),
         ).fetchall()
 
     stops = []

@@ -16,9 +16,11 @@ export function mergePositions(
 export function mergeHeadings(
   trains: TrainListItem[],
   live: Map<string, LiveFrame>,
-): Map<string, number> {
-  const map = new Map<string, number>();
+): Map<string, number | null> {
+  const map = new Map<string, number | null>();
   for (const t of trains) map.set(t.train_number, t.heading);
+  // An explicit unknown live value must override an older REST value; keeping
+  // the old heading would make stale telemetry look current.
   live.forEach((f, n) => map.set(n, f.heading));
   return map;
 }

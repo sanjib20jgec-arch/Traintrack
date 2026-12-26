@@ -1,13 +1,15 @@
 # TrainTrack — Indian Railway Monitoring (DEMO)
 
-TrainTrack is a real-time Indian railway operations dashboard with a 2D vector map,
-train/station details, alerts, replay, analytics, and a simulated telemetry stream.
-It is a **DEMO**, not a live NTES or Indian Railways feed.
+TrainTrack is an Indian railway operations dashboard with a 2D vector map,
+train/station details, alerts, replay, analytics, and a telemetry stream. The default
+fleet is a **DEMO simulator**, not a live NTES or Indian Railways feed. An explicitly
+authorized bulk feed can be enabled separately; the UI then labels its snapshot as LIVE.
 
 > **Data provenance:** station and timetable reference data can be imported from the open
-> RailGrid India snapshot, while the moving fleet is a seeded **DEMO simulator** with
-> simulated positions and observations. Route geometry is schematic unless an OSM import
-> is performed. Estimated arrivals are labelled estimates; missing history is never invented.
+> RailGrid India snapshot, while the default moving fleet is a seeded **DEMO simulator**
+> with simulated positions and observations. Route geometry is schematic unless an OSM
+> import is performed. Estimated arrivals are labelled estimates; missing history is never
+> invented. RailGrid/eRail roster totals are reference data, never a real-time train count.
 
 ## Architecture
 
@@ -158,6 +160,35 @@ Frontend runtime settings:
 - `BR3D_WS_ALLOWED_ORIGINS` / `BR3D_CORS_ORIGINS`: optional WebSocket origin allowlist.
 - `BR3D_WS_MAX_CONNECTIONS`: proxy connection cap (default `500`).
 - `BR3D_WS_MAX_MESSAGE_BYTES`: backend client-message limit (default `1024` bytes).
+
+### Authorized live feed
+
+Set `BR3D_NTES_FEED_URL` to an authorized HTTP(S) endpoint that returns either a
+JSON list or `{"trains": [...]}`. Each record needs a numeric `train_number` and
+its own `lat`/`lng`; optional fields are `speed_kmh`, `heading`, `delay_minutes`,
+`observed_at`, `train_name`, `category`, `origin`, `destination`, and `zone`.
+A valid non-empty response is treated as a complete live snapshot and switches
+the API/UI to live mode. **Active** means membership in the latest valid complete
+snapshot; it does not mean that a train is moving or that its timetable row is real.
+Freshness is reported separately from that membership count.
+
+Activation never borrows coordinates or telemetry from the DEMO simulator. Missing
+optional speed/heading/delay values are emitted as `null`/unknown (and reserved
+binary sentinels), not zero or on-time values. If `observed_at` is omitted, the
+fetch time is retained for diagnostics but freshness is `unknown`; provide an
+upstream timestamp for observation-level freshness. New train IDs are added with
+explicitly unknown route metadata; the DEMO simulator goes on standby and cannot
+overwrite feed positions. Empty or wholly invalid responses do not replace the
+last good snapshot. History and analytics are source-filtered so DEMO observations
+are not mixed into authorized-feed replay.
+
+`BR3D_NTES_API_KEY`, when present, is sent as a Bearer token. Keep it in the
+backend environment, not in Git or browser variables. `BR3D_FEED_TIMEOUT_SECONDS`
+(default 8) bounds each request and `BR3D_FEED_MAX_RECORDS` (default 50000) bounds
+a snapshot. Do not scrape undocumented NTES endpoints; use an authorized feed and
+verify its payload contract before claiming a live all-India count. The
+`/network/feed-stats` response keeps RailGrid/eRail reference totals separate from
+`live_train_count`, `live_last_feed_at`, and `live_data_freshness`.
 
 Do not put backend secrets in `NEXT_PUBLIC_*` variables; they would be exposed to browsers.
 

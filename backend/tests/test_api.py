@@ -326,7 +326,7 @@ def test_frame_codec_roundtrip():
     from app.simulation import encode_frame
     frame = encode_frame("12951", 72.8282, 18.972, 123.45, 42)
     assert len(frame) == 16
-    train, lng, lat, heading, delay = struct.unpack(">iiiHH", frame)
+    train, lng, lat, heading, delay = struct.unpack(">iiiHh", frame)
     assert train == 12951 and delay == 42
     assert lng == round(72.8282 * 100000) and lat == round(18.972 * 100000)
 

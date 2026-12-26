@@ -24,8 +24,11 @@ COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/next.config.mjs ./next.config.mjs
-# server.ts is the actual entrypoint; omitting it makes `npm start` fail.
+# server.ts is the actual entrypoint and imports the runtime proxy helpers.
+# Both files must be present in the final image; copying only server.ts makes
+# `tsx server.ts` fail to resolve ./lib/serverProxy.
 COPY --from=builder /app/server.ts ./server.ts
+COPY --from=builder /app/lib ./lib
 
 RUN mkdir -p /app/.next/cache && chown -R node:node /app
 

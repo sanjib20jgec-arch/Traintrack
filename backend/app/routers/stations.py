@@ -102,11 +102,28 @@ def station_detail(code: str, hub: TelemetryHub = Depends(get_hub)):
             " WHERE ts.station_code = ? ORDER BY ts.sequence",
             (code,),
         ).fetchall()
+        if hub.live_mode:
+            active_ids = {lt.train_number for lt in hub.snapshot()}
+            stop_rows = [row for row in stop_rows if row["train_number"] in active_ids]
+        else:
+            feed_only_ids = {
+                row["train_number"] for row in conn.execute(
+                    "SELECT train_number FROM route_geometry WHERE source = 'authorized-feed'"
+                ).fetchall()
+            }
+            stop_rows = [
+                row for row in stop_rows if row["train_number"] not in feed_only_ids
+            ]
 
     arrivals, departures = [], []
     for s in stop_rows:
         lt = hub.get(s["train_number"])
-        delay = int(lt.delay_minutes) if lt else 0
+        if lt is None:
+            delay = None if hub.live_mode else 0
+        elif "delay_minutes" in lt.telemetry_missing:
+            delay = None
+        else:
+            delay = int(lt.delay_minutes)
         # W2 (M4): compare progress along the *stored geometry* (route_km) rather
         # than the timetable distance_km, so ETAs stay correct after an OSM import
         # lengthens the route polyline.

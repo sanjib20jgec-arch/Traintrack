@@ -36,9 +36,10 @@ function WeatherBox({ stationCode }: { stationCode: string }) {
   );
 }
 
-function Speedometer({ speed }: { speed: number }) {
+function Speedometer({ speed }: { speed: number | null }) {
   const { t } = useI18n();
-  const clamped = Math.max(0, Math.min(160, speed));
+  const safeSpeed = speed ?? 0;
+  const clamped = Math.max(0, Math.min(160, safeSpeed));
   const cx = 80, cy = 72, r = 58;
   const pt = (deg: number) => {
     const rad = ((deg - 90) * Math.PI) / 180;
@@ -47,10 +48,10 @@ function Speedometer({ speed }: { speed: number }) {
   const [x1, y1] = pt(-120), [x2, y2] = pt(clamped / 160 * 240 - 120);
   return (
     <div className="gauge-wrap">
-      <svg width="160" height="104" viewBox="0 0 160 104" role="img" aria-label={t("speedAria", { speed: Math.round(speed) })}>
+      <svg width="160" height="104" viewBox="0 0 160 104" role="img" aria-label={t("speedAria", { speed: speed === null ? t("unknown") : Math.round(speed) })}>
         <path d={`M ${pt(-120)[0]} ${pt(-120)[1]} A ${r} ${r} 0 1 1 ${pt(120)[0]} ${pt(120)[1]}`} fill="none" stroke="var(--input-bg)" strokeWidth="9" strokeLinecap="round" />
         <path d={`M ${x1} ${y1} A ${r} ${r} 0 ${clamped > 80 ? 1 : 0} 1 ${x2} ${y2}`} fill="none" stroke="var(--orange)" strokeWidth="9" strokeLinecap="round" />
-        <text x="80" y="66" textAnchor="middle" fill="var(--text)" fontSize="24" fontWeight="800">{Math.round(speed)}</text>
+        <text x="80" y="66" textAnchor="middle" fill="var(--text)" fontSize="24" fontWeight="800">{speed === null ? "—" : Math.round(speed)}</text>
         <text x="80" y="84" textAnchor="middle" fill="var(--muted)" fontSize="11">km/h</text>
       </svg>
     </div>
@@ -62,6 +63,7 @@ interface Props {
   station: StationDetail | null;
   overview: Overview | null;
   loading?: boolean;
+  liveMode?: boolean;
   autoPlayReplay?: boolean;
   onClose: () => void;
   onSelectStation: (c: string) => void;
@@ -120,11 +122,16 @@ export default function DetailPanel(p: Props) {
 
   const raiseAlert = async () => {
     if (!p.train) return;
+    const delay = p.train.delay_minutes;
+    if (delay === null) {
+      setAlertMsg("delayUnknown");
+      return;
+    }
     try {
       await api.createAlert({
         reference_type: "train", reference_id: p.train.train_number,
-        alert_type: "delay", severity: p.train.delay_minutes >= 30 ? "high" : "medium",
-        title: t("alertTitle", { train: p.train.train_name, delay: Math.max(0, p.train.delay_minutes) }),
+        alert_type: "delay", severity: delay >= 30 ? "high" : "medium",
+        title: t("alertTitle", { train: p.train.train_name, delay: Math.max(0, delay) }),
         description: t("alertDescription"),
       });
       setAlertMsg("alertRaised");
@@ -147,7 +154,9 @@ export default function DetailPanel(p: Props) {
                 <span className="muted">{entry.origin} → {entry.destination} · {localize(entry.status)}{entry.eta_minutes != null ? ` · ${t("eta", { value: entry.eta_minutes })}` : ""}</span></span>
               <span className="station-time">
                 {kind === "arrivals" ? (entry.estimated_arrival || "—") : (entry.estimated_departure || "—")}
-                <br /><span className={entry.delay_minutes >= 30 ? "pill red" : "pill grey"}>{t("delayValue", { value: entry.delay_minutes })}</span>
+                <br /><span className={entry.delay_minutes !== null && entry.delay_minutes >= 30 ? "pill red" : "pill grey"}>
+                  {entry.delay_minutes === null ? t("unknown") : t("delayValue", { value: entry.delay_minutes })}
+                </span>
               </span>
             </div>
           ))}
@@ -173,6 +182,8 @@ export default function DetailPanel(p: Props) {
 
   if (p.train) {
     const train = p.train;
+    const delay = train.delay_minutes;
+    const heading = train.heading;
     const point = session?.points[Math.min(idx, Math.max(0, session.points.length - 1))];
     const locale = language === "en" ? "en-IN" : language;
     return (
@@ -187,10 +198,10 @@ export default function DetailPanel(p: Props) {
 
           <Speedometer speed={train.speed_kmh} />
           <div className="kv-grid">
-            <div className="kv"><div className="k">{t("delay")}</div><div className="v" style={{ color: train.delay_minutes >= 30 ? "var(--red)" : undefined }}>
-              {train.delay_minutes > 0 ? t("delayValue", { value: train.delay_minutes }) : train.delay_minutes === 0 ? t("onTime") : t("earlyValue", { value: Math.abs(train.delay_minutes) })}</div></div>
+            <div className="kv"><div className="k">{t("delay")}</div><div className="v" style={{ color: delay !== null && delay >= 30 ? "var(--red)" : undefined }}>
+              {delay === null ? t("unknown") : delay > 0 ? t("delayValue", { value: delay }) : delay === 0 ? t("onTime") : t("earlyValue", { value: Math.abs(delay) })}</div></div>
             <div className="kv"><div className="k">{t("heading")}</div><div className="v">
-              <span className="compass" style={{ transform: `rotate(${train.heading}deg)` }} aria-hidden="true">↑</span> {Math.round(train.heading)}°</div></div>
+              {heading === null ? "—" : <><span className="compass" style={{ transform: `rotate(${heading}deg)` }} aria-hidden="true">↑</span> {Math.round(heading)}°</>}</div></div>
             <div className="kv"><div className="k">{t("progress")}</div><div className="v">{Math.round(train.route_progress * 100)}%</div></div>
             <div className="kv"><div className="k">{t("freshness")}</div><div className="v">{localize(train.data_freshness)}</div></div>
           </div>
@@ -246,14 +257,14 @@ export default function DetailPanel(p: Props) {
   return (
     <aside className="detail-panel" aria-label={t("nationalOverview")}><div className="detail-inner">
       <h2>{t("nationalOverview")}</h2>
-      <p className="muted">{t("selectPrompt")}</p>
+      <p className="muted">{t(p.liveMode ? "liveSelectPrompt" : "selectPrompt")}</p>
       {overview ? (
         <>
           <div className="kv-grid">
             <div className="kv"><div className="k">{t("trainsTracked")}</div><div className="v">{overview.total_trains}</div></div>
             <div className="kv"><div className="k">{t("runningDelayed")}</div><div className="v">{overview.running_trains} / {overview.delayed_trains}</div></div>
-            <div className="kv"><div className="k">{t("onTime15")}</div><div className="v">{overview.on_time_pct}%</div></div>
-            <div className="kv"><div className="k">{t("avgDelay")}</div><div className="v">{overview.average_delay_minutes}m</div></div>
+            <div className="kv"><div className="k">{t("onTime15")}</div><div className="v">{overview.on_time_pct === null ? "—" : `${overview.on_time_pct}%`}</div></div>
+            <div className="kv"><div className="k">{t("avgDelay")}</div><div className="v">{overview.average_delay_minutes === null ? "—" : `${overview.average_delay_minutes}m`}</div></div>
             <div className="kv"><div className="k">{t("stations")}</div><div className="v">{overview.total_stations}</div></div>
             <div className="kv"><div className="k">{t("zonesDivisions")}</div><div className="v">{overview.total_zones} / {overview.total_divisions}</div></div>
           </div>
@@ -261,7 +272,7 @@ export default function DetailPanel(p: Props) {
           <div className="table-like">
             {overview.zone_breakdown.map((zone) => (
               <div className="row" key={zone.code}><span><b>{zone.code}</b> · {t("zoneTrainCount", { count: zone.trains })}</span>
-                <span className="muted">{t("avgDelayValue", { value: zone.avg_delay_minutes })}</span></div>
+                <span className="muted">{zone.avg_delay_minutes === null ? "—" : t("avgDelayValue", { value: zone.avg_delay_minutes })}</span></div>
             ))}
           </div>
         </>
