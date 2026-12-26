@@ -1,6 +1,6 @@
 # TrainTrack — Detailed Improvement & Execution Roadmap
 
-**Status:** Phase 1 implemented and verified locally; GitHub Actions and Docker execution remain pending
+**Status:** Phases 0–3 implemented and verified locally; Docker and remote GitHub Actions execution remain pending
 
 **Date:** 2026-12-26
 
@@ -68,15 +68,18 @@ The critical findings are in the development/test dependency chain (`vitest`/`ti
 | Phase | Status |
 |---|---|
 | 0 — Runtime/dependencies/deployment | Committed locally as `ec2ab36`; container execution was not available locally. |
-| 1 — Security/observability/CI | Implemented and verified locally; GitHub Actions and Docker execution remain pending. |
-| 2–7 | Not started; execution remains sequential. |
+| 1 — Security/observability/CI | Committed locally as `5574dd5`; GitHub Actions and Docker execution remain pending. |
+| 2 — Representative data and bounded storage | Committed locally as `12e27eb`; backend verification passed. |
+| 3 — UX, accessibility, themes, and localization | Implemented and verified locally; see `docs/PHASE3_VERIFICATION.md`. Physical screen-reader, Docker, and remote CI checks remain pending. |
+| 4–7 | Not started; execution remains sequential. |
 
 | Current local check | Verified result |
 |---|---|
-| Backend tests / coverage | **61 passed; 81% statement coverage** (Python 3.11 locally) |
-| Backend Ruff / runtime pip audit | **Passed / no known vulnerabilities** |
-| Frontend tests | **29 passed across 5 files** |
+| Backend tests | **76 passed** (Python 3.11 locally); coverage was not rerun for this update |
+| Backend Ruff | **Passed** |
+| Frontend tests | **42 passed across 10 files** |
 | Frontend lint / typecheck / production build | **Passed** |
+| Phase 3 real-browser smoke | **Passed** for desktop/mobile flows, keyboard/focus behavior, print styles, and axe serious/critical checks; see `docs/PHASE3_VERIFICATION.md` |
 | Full and production-only npm audits | **0 vulnerabilities each** |
 | Production-mode security smoke | **Passed** for headers, fail-closed writes, CORS, and direct/proxied WebSocket origins |
 | Docker build/start | **Not run:** Docker is unavailable in this environment |
