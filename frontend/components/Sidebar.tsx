@@ -1,6 +1,9 @@
 "use client";
+import { useEffect, useState } from "react";
 import type { Analytics, RailAlert, StationListItem, TrainListItem } from "../lib/types";
+import { fuzzyMatch } from "../lib/search";
 import { BarList } from "./Charts";
+import { useI18n } from "./I18nProvider";
 import { AlertIcon, ChartIcon, PinIcon, TrainIcon } from "./Icons";
 
 export type Tab = "trains" | "stations" | "alerts" | "analytics";
@@ -9,6 +12,7 @@ interface Props {
   tab: Tab; setTab: (t: Tab) => void;
   trains: TrainListItem[]; stations: StationListItem[];
   alerts: RailAlert[]; analytics: Analytics | null;
+  streamStale: boolean;
   search: string; setSearch: (s: string) => void;
   /** Debounced copy of `search` used for filtering. */
   filterQuery: string;
@@ -23,39 +27,64 @@ interface Props {
 }
 
 export default function Sidebar(p: Props) {
-  const q = p.filterQuery.trim().toLowerCase();
+  const { t } = useI18n();
+  const [savedSearches, setSavedSearches] = useState<string[]>([]);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("br3d-saved-searches") || "[]") as unknown;
+      if (Array.isArray(saved)) setSavedSearches(saved.filter((item): item is string => typeof item === "string").slice(0, 10));
+    } catch { /* ignore malformed local state */ }
+  }, []);
+  const q = p.filterQuery.trim();
   const trains = p.trains.filter((t) =>
-    (!q || t.train_number.includes(q) || t.train_name.toLowerCase().includes(q) ||
-      t.origin.toLowerCase().includes(q) || t.destination.toLowerCase().includes(q)) &&
+    fuzzyMatch(q, `${t.train_number} ${t.train_name} ${t.origin} ${t.destination}`) &&
     (!p.statusFilter || t.status === p.statusFilter) &&
     (!p.zoneFilter || t.zone === p.zoneFilter));
   const stations = p.stations.filter((s) =>
-    (!q || s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) &&
+    fuzzyMatch(q, `${s.code} ${s.name}`) &&
     (!p.zoneFilter || s.zone === p.zoneFilter) &&
     (!p.divisionFilter || s.division === p.divisionFilter));
   // The full network has ~9.7k stations; cap DOM rows and prompt to refine.
   const shownStations = stations.slice(0, 300);
+  const saveSearch = () => {
+    const value = p.search.trim();
+    if (!value) return;
+    const next = [value, ...savedSearches.filter((item) => item !== value)].slice(0, 10);
+    setSavedSearches(next);
+    try { localStorage.setItem("br3d-saved-searches", JSON.stringify(next)); } catch { /* storage disabled */ }
+  };
+  const clearFilters = () => {
+    p.setSearch(""); p.setStatusFilter(""); p.setZoneFilter(""); p.setDivisionFilter("");
+  };
 
   return (
     <aside className="sidebar">
-      <div className="tabs">
-        <button className={`tab-btn${p.tab === "trains" ? " active" : ""}`} onClick={() => p.setTab("trains")}>
-          <TrainIcon size={13} /> Trains
+      <div className="tabs" role="tablist" aria-label={t("analytics")}>
+        <button role="tab" aria-selected={p.tab === "trains"} className={`tab-btn${p.tab === "trains" ? " active" : ""}`} onClick={() => p.setTab("trains")}>
+          <TrainIcon size={13} /> {t("trains")}
         </button>
-        <button className={`tab-btn${p.tab === "stations" ? " active" : ""}`} onClick={() => p.setTab("stations")}>
-          <PinIcon size={13} /> Stations
+        <button role="tab" aria-selected={p.tab === "stations"} className={`tab-btn${p.tab === "stations" ? " active" : ""}`} onClick={() => p.setTab("stations")}>
+          <PinIcon size={13} /> {t("stations")}
         </button>
-        <button className={`tab-btn${p.tab === "alerts" ? " active" : ""}`} onClick={() => p.setTab("alerts")}>
-          <AlertIcon size={13} /> Alerts{p.alerts.some((a) => a.status === "active") ? " ●" : ""}
+        <button role="tab" aria-selected={p.tab === "alerts"} className={`tab-btn${p.tab === "alerts" ? " active" : ""}`} onClick={() => p.setTab("alerts")}>
+          <AlertIcon size={13} /> {t("alerts")}{p.alerts.some((a) => a.status === "active") ? " ●" : ""}
         </button>
-        <button className={`tab-btn${p.tab === "analytics" ? " active" : ""}`} onClick={() => p.setTab("analytics")}>
-          <ChartIcon size={13} /> Stats
+        <button role="tab" aria-selected={p.tab === "analytics"} className={`tab-btn${p.tab === "analytics" ? " active" : ""}`} onClick={() => p.setTab("analytics")}>
+          <ChartIcon size={13} /> {t("analytics")}
         </button>
       </div>
 
       <div className="side-tools">
-        <input className="search-input" placeholder="Search train no/name or station…"
+        <label className="sr-only" htmlFor="train-search">Search train number, name, or station</label>
+        <input id="train-search" className="search-input" placeholder="Search train no/name or station…"
           value={p.search} onChange={(e) => p.setSearch(e.target.value)} />
+        <div className="filter-row">
+          <button className="small-btn" onClick={saveSearch} disabled={!p.search.trim()}>{t("saveSearch")}</button>
+          <button className="small-btn" onClick={clearFilters}>{t("clearFilters")}</button>
+        </div>
+        <div className="saved-searches" aria-label={t("savedSearches")}>
+          {savedSearches.map((value) => <button key={value} className="small-btn" onClick={() => p.setSearch(value)}>{value}</button>)}
+        </div>
         <div className="filter-row">
           <select className="select-input" value={p.statusFilter} onChange={(e) => p.setStatusFilter(e.target.value)}>
             <option value="">All statuses</option>
@@ -79,7 +108,7 @@ export default function Sidebar(p: Props) {
       <div className="side-list">
         {p.tab === "trains" && (
           <>
-            <p className="muted">{trains.length} trains (DEMO simulator positions)</p>
+            <p className="muted" aria-live="polite">{trains.length} {t("trains")} · DEMO simulator positions</p>
             {trains.map((t) => (
               <button key={t.train_number}
                 className={`list-item${p.selectedTrain === t.train_number ? " selected" : ""}`}
@@ -89,9 +118,11 @@ export default function Sidebar(p: Props) {
                   <span className={`pill ${t.delay_minutes >= 30 ? "red" : "green"}`}>
                     {t.delay_minutes >= 30 ? `+${t.delay_minutes}m` : "on time"}
                   </span>
+                  {(p.streamStale || t.data_freshness === "stale") && <span className="pill red">stale</span>}
                 </div>
                 <div className="tm">{t.origin} → {t.destination} · {t.zone} · {t.category}</div>
                 <div className="tm">{Math.round(t.speed_kmh)} km/h · {Math.round(t.route_progress * 100)}% · {t.data_freshness}</div>
+                {Boolean(t.anomaly_types?.length) && <div className="tm anomaly-text">⚠ {t.anomaly_types?.join(", ")}</div>}
               </button>
             ))}
             {trains.length === 0 && <p className="muted">No trains match. Is the backend running on :8000?</p>}
@@ -146,7 +177,26 @@ export default function Sidebar(p: Props) {
               rows={p.analytics.station_traffic.map((d) => ({ label: d.code, value: d.trains }))} />
             <BarList title="Data freshness"
               rows={Object.entries(p.analytics.data_freshness).map(([k, v]) => ({ label: k, value: v }))} />
+            {Boolean(p.analytics.corridors?.length) && (
+              <BarList title="Most-delayed corridors"
+                rows={(p.analytics.corridors ?? []).map((c) => ({
+                  label: `${c.origin}→${c.destination}`, value: c.average_delay_minutes,
+                }))} orange />
+            )}
+            {Boolean(p.analytics.bottleneck_stations?.length) && (
+              <BarList title="Delay bottlenecks (stations)"
+                rows={(p.analytics.bottleneck_stations ?? []).map((s) => ({
+                  label: s.code, value: s.delayed_trains,
+                }))} orange />
+            )}
+            {Boolean(p.analytics.delay_heatmap?.length) && (
+              <BarList title="Zone delay heat"
+                rows={(p.analytics.delay_heatmap ?? []).map((z) => ({
+                  label: z.zone, value: z.average_delay_minutes,
+                }))} orange />
+            )}
             <p className="muted">On-time (≤15m): {p.analytics.punctuality.on_time_pct}% · Avg delay: {p.analytics.punctuality.average_delay_minutes}m · Max: {p.analytics.punctuality.max_delay_minutes}m</p>
+            {p.analytics.analytics_basis && <p className="muted">{p.analytics.analytics_basis}</p>}
           </div>
         )}
       </div>

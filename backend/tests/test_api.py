@@ -72,8 +72,13 @@ def test_historical_session(client):
                    params={"train_number": "12951", "minutes": 30})
     assert r.status_code == 200
     body = r.json()
-    assert body["basis"] in ("recorded", "reconstructed")
-    assert len(body["points"]) >= 5
+    # A fresh test database has no synthetic history to fall back on.
+    assert body["basis"] in ("recorded", "unavailable")
+    assert body["basis"] != "reconstructed"
+    if body["basis"] == "recorded":
+        assert body["points"] and body["recorded"] is True
+    else:
+        assert body["points"] == []
     assert client.get("/api/v1/trains/historical/session",
                       params={"train_number": "99999"}).status_code == 404
 

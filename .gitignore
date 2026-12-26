@@ -38,3 +38,9 @@ frontend/next-env.d.ts
 
 backend/data/railgrid/
 backend/vendor/
+.br3d-singleton.lock
+backend/.br3d-singleton.lock
+.coverage
+htmlcov/
+.ruff_cache/
+npm-debug.log*

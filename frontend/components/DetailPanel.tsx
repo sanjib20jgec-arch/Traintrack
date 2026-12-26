@@ -193,7 +193,9 @@ export default function DetailPanel(p: Props) {
 
         <div>
           <h3>Historical replay (30 min · {session ? session.basis : "loading…"})</h3>
-          {session && session.points.length > 0 ? (
+          {session?.basis === "unavailable" ? (
+            <p className="muted">No recorded observations cover this timestamp. Choose a later time or enable the authorized feed; no position is fabricated.</p>
+          ) : session && session.points.length > 0 ? (
             <>
               <input type="range" min={0} max={session.points.length - 1} value={idx}
                 onChange={(e) => { setPlaying(false); setIdx(Number(e.target.value)); }} />
@@ -202,6 +204,9 @@ export default function DetailPanel(p: Props) {
                 <span className="muted">{pt ? new Date(pt.timestamp).toLocaleTimeString() : ""}{pt ? ` · delay ${pt.delay_minutes ?? "—"}m` : ""}</span>
               </div>
               <p className="muted">Scrubbing moves this train's marker on the globe.</p>
+              {session.basis === "recorded" && session.complete === false && (
+                <p className="muted">Only {session.recorded_count ?? session.points.length} recorded point(s) are available; no missing history was invented.</p>
+              )}
             </>
           ) : <p className="muted">Loading replay points…</p>}
         </div>
@@ -216,7 +221,8 @@ export default function DetailPanel(p: Props) {
                 <b>{s.station_code}</b> {s.station_name}
                 <div className="muted">#{s.sequence} · {Math.round(s.distance_km)} km · sched {s.scheduled_arrival || s.scheduled_departure || "—"}
                   {s.estimated_arrival ? ` · est ${s.estimated_arrival}` : ""}
-                  {s.eta_minutes != null && s.status !== "completed" ? ` · ETA ${s.eta_minutes}m` : ""}</div>
+                  {s.eta_minutes != null && s.status !== "completed" ? ` · ETA ${s.eta_minutes}m` : ""}
+                  {s.predicted_eta_minutes != null && s.status !== "completed" ? ` · predicted ${s.predicted_eta_minutes}m (${s.eta_confidence ?? "estimate"})` : ""}</div>
               </button>
               <span className="pill grey">{s.status}</span>
             </div>

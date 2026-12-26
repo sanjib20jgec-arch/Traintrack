@@ -20,6 +20,7 @@ export interface RailData {
   connected: boolean;
   lastUpdated: Date | null;
   refresh: () => void;
+  refreshAll: () => void;
 }
 
 /** REST polling (5s) for dashboard data; live positions come from useTelemetry.
@@ -39,6 +40,7 @@ export function useRailData(): RailData {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const alive = useRef(true);
   const stationsLoaded = useRef(false);
+  const feedStatsLoaded = useRef(false);
 
   const load = useCallback(async (includeStations = false) => {
     try {
@@ -52,7 +54,7 @@ export function useRailData(): RailData {
         analytics: api.analytics(),
         zones: api.zones(),
         stations: wantStations ? api.stations() : Promise.resolve(null),
-        feedStats: api.feedStats().catch(() => null),
+        feedStats: feedStatsLoaded.current ? Promise.resolve(null) : api.feedStats().catch(() => null),
       });
       if (!alive.current) return;
       if (values.overview) setOverview(values.overview);
@@ -62,7 +64,10 @@ export function useRailData(): RailData {
       if (values.analytics) setAnalytics(values.analytics);
       if (values.zones) setZones(values.zones.zones);
       if (values.stations) { setStations(values.stations.stations); stationsLoaded.current = true; }
-      if (values.feedStats) setFeedStats(values.feedStats);
+      if (values.feedStats) {
+        setFeedStats(values.feedStats);
+        feedStatsLoaded.current = true;
+      }
       setFailed(failedKeys.map(String));
       // "connected" = the core sources answered; partial failures are surfaced
       // separately instead of pretending the whole feed is down.
@@ -80,10 +85,13 @@ export function useRailData(): RailData {
     return () => { alive.current = false; clearInterval(t); };
   }, [load]);
 
-  const refresh = useCallback(() => { void load(true); }, [load]);
+  // Core polling (including alert resolution) must not re-download the large
+  // station roster. Manual/full refreshes can explicitly opt in.
+  const refresh = useCallback(() => { void load(false); }, [load]);
+  const refreshAll = useCallback(() => { void load(true); }, [load]);
 
   return {
     overview, trains, stations, alerts, routes, zones, analytics, feedStats,
-    failed, connected, lastUpdated, refresh,
+    failed, connected, lastUpdated, refresh, refreshAll,
   };
 }

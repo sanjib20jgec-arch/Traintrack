@@ -6,7 +6,8 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..database import db_session
-from ..ingestion import historical_session
+from ..ingestion import historical_session, replay_at
+from ..predictive import predict_stop
 from ..simulation import TelemetryHub
 from .helpers import get_hub, shift_hhmm, train_item
 
@@ -17,6 +18,8 @@ router = APIRouter(prefix="/trains", tags=["trains"])
 def historical(
     train_number: str = Query(...),
     minutes: int = Query(30, ge=1, le=1440),
+    sim_run_id: str = Query("", max_length=80),
+    at: str = Query("", max_length=80),
     hub: TelemetryHub = Depends(get_hub),
 ):
     # Defined before /{train_number} so "historical" is not treated as a number.
@@ -25,7 +28,14 @@ def historical(
             "SELECT 1 FROM trains WHERE train_number = ?", (train_number,)
         ).fetchone():
             raise HTTPException(404, f"Train {train_number} not found")
-        return historical_session(conn, hub.get(train_number), train_number, minutes)
+        if at:
+            try:
+                return replay_at(conn, train_number, at, sim_run_id or hub.sim_run_id)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        return historical_session(
+            conn, hub.get(train_number), train_number, minutes, sim_run_id or hub.sim_run_id
+        )
 
 
 @router.get("")
@@ -43,8 +53,26 @@ def list_trains(
     page_size: int = Query(50, ge=1, le=500, alias="pageSize"),
     hub: TelemetryHub = Depends(get_hub),
 ):
+    # Static filters belong in SQL; only live status/freshness/sorting need the
+    # in-memory hub. This keeps large imported rosters out of Python loops.
+    where: list[str] = []
+    params: list[str] = []
+    if search:
+        pat = f"%{search.lower()}%"
+        where.append(
+            "(LOWER(train_number) LIKE ? OR LOWER(train_name) LIKE ?"
+            " OR LOWER(origin_station_code) LIKE ? OR LOWER(destination_station_code) LIKE ?)"
+        )
+        params.extend([pat, pat, pat, pat])
+    if category:
+        where.append("LOWER(category) = LOWER(?)")
+        params.append(category)
+    if zone:
+        where.append("LOWER(zone_code) = LOWER(?)")
+        params.append(zone)
+    where_sql = " WHERE " + " AND ".join(where) if where else ""
     with db_session() as conn:
-        rows = conn.execute("SELECT * FROM trains").fetchall()
+        rows = conn.execute("SELECT * FROM trains" + where_sql, params).fetchall()
     items = [train_item(r, hub) for r in rows]
     if search:
         s = search.lower()
@@ -90,6 +118,12 @@ def train_detail(train_number: str, hub: TelemetryHub = Depends(get_hub)):
             " WHERE ts.train_number = ? ORDER BY ts.sequence",
             (train_number,),
         ).fetchall()
+        # Cache arc-lengths along the stored geometry so ETA compares against the
+        # same basis as progress_km (W2 / M4).
+        reach_by_seq: dict[int, float] = {
+            int(r["sequence"]): float(r["route_km"] if r["route_km"] is not None else r["distance_km"])
+            for r in stop_rows
+        }
         geo_row = conn.execute(
             "SELECT geometry_json, source FROM route_geometry WHERE train_number = ?",
             (train_number,),
@@ -102,17 +136,23 @@ def train_detail(train_number: str, hub: TelemetryHub = Depends(get_hub)):
 
     stops = []
     for s in stop_rows:
+        reach_km = reach_by_seq.get(int(s["sequence"]), float(s["distance_km"]))
         if lt is None:
             state = "upcoming"
-        elif lt.progress_km >= s["distance_km"] - 0.01:
+        elif lt.progress_km >= reach_km - 0.01:
             state = "completed"
-        elif lt.stop_distances and s["distance_km"] <= lt.progress_km + 25:
+        elif lt.stop_distances and reach_km <= lt.progress_km + 25:
             state = "next"
         else:
             state = "upcoming"
-        eta_min = None
-        if lt is not None and s["distance_km"] > lt.progress_km and lt.speed_kmh > 0:
-            eta_min = round((s["distance_km"] - lt.progress_km) / lt.speed_kmh * 60)
+        prediction = predict_stop(
+            lt, reach_km, downstream_index=max(0, int(s["sequence"]) - 1)
+        ) if lt is not None else {
+            "eta_minutes": None, "predicted_eta_minutes": None,
+            "predicted_delay_minutes": None, "predicted_arrival": None,
+            "eta_basis": "unavailable", "confidence": "unknown",
+        }
+        eta_min = prediction["eta_minutes"]
         stops.append({
             "sequence": s["sequence"], "station_code": s["station_code"],
             "station_name": s["station_name"],
@@ -121,8 +161,12 @@ def train_detail(train_number: str, hub: TelemetryHub = Depends(get_hub)):
             "scheduled_departure": s["scheduled_departure"],
             "estimated_arrival": shift_hhmm(s["scheduled_arrival"], delay),
             "estimated_departure": shift_hhmm(s["scheduled_departure"], delay),
-            "distance_km": s["distance_km"], "status": state,
+            "distance_km": s["distance_km"], "route_km": reach_km, "status": state,
             "eta_minutes": eta_min, "delay_minutes": delay,
+            "predicted_eta_minutes": prediction["predicted_eta_minutes"],
+            "predicted_delay_minutes": prediction["predicted_delay_minutes"],
+            "predicted_arrival": prediction["predicted_arrival"],
+            "eta_basis": prediction["eta_basis"], "eta_confidence": prediction["confidence"],
         })
 
     item["stops"] = stops

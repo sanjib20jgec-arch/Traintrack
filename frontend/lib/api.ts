@@ -3,25 +3,69 @@ import type {
   StationDetail, TrainDetail, WeatherResponse, ZoneInfo,
 } from "./types";
 
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`${url} -> ${res.status}`);
+async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, { cache: "no-store", ...init });
+  if (!res.ok) {
+    let detail = `${url} -> ${res.status}`;
+    try {
+      const body = await res.json() as { detail?: string };
+      if (body.detail) detail += `: ${body.detail}`;
+    } catch { /* non-JSON upstream error */ }
+    throw new Error(detail);
+  }
   return res.json() as Promise<T>;
 }
 
 export const api = {
-  health: () => getJson("/api/v1/health"),
+  health: () => getJson<Record<string, unknown>>("/api/v1/health"),
   overview: () => getJson<Overview>("/api/v1/overview"),
-  trains: () => getJson<{ trains: import("./types").TrainListItem[]; total: number }>(
-    "/api/v1/trains/?pageSize=200"),
-  train: (n: string) => getJson<TrainDetail>(`/api/v1/trains/${n}`),
-  historical: (n: string, minutes = 30) =>
-    getJson<HistoricalSession>(`/api/v1/trains/historical/session?train_number=${n}&minutes=${minutes}`),
-  stations: () => getJson<{ stations: import("./types").StationListItem[]; total: number }>(
-    "/api/v1/stations/?pageSize=10000"),
+  trains: (params: Record<string, string | number> = {}) => {
+    const query = new URLSearchParams({ pageSize: "200", ...Object.fromEntries(
+      Object.entries(params).map(([k, v]) => [k, String(v)]),
+    ) });
+    return getJson<{ trains: import("./types").TrainListItem[]; total: number; page: number; pageSize: number }>(
+      `/api/v1/trains/?${query}`,
+    );
+  },
+  train: (n: string) => getJson<TrainDetail>(`/api/v1/trains/${encodeURIComponent(n)}`),
+  historical: (n: string, minutes = 30, at = "") =>
+    getJson<HistoricalSession>(`/api/v1/trains/historical/session?train_number=${encodeURIComponent(n)}&minutes=${minutes}${at ? `&at=${encodeURIComponent(at)}` : ""}`),
+  stationsPage: (page = 1, pageSize = 500, filters: Record<string, string> = {}) => {
+    const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), ...filters });
+    return getJson<{ stations: import("./types").StationListItem[]; total: number; page: number; pageSize: number }>(
+      `/api/v1/stations/?${query}`,
+    );
+  },
+  /** Fetch every page once; the old single pageSize=10000 request silently
+   * truncated rosters larger than that. The caller normally does this once. */
+  stations: async (filters: Record<string, string> = {}) => {
+    const first = await api.stationsPage(1, 500, filters);
+    const all = [...first.stations];
+    const pages = Math.min(100, Math.ceil(first.total / 500));
+    for (let page = 2; page <= pages; page += 1) {
+      const next = await api.stationsPage(page, 500, filters);
+      all.push(...next.stations);
+      if (next.stations.length === 0) break;
+    }
+    return { ...first, stations: all, total: first.total };
+  },
   feedStats: () => getJson<FeedStats>("/api/v1/network/feed-stats"),
-  station: (code: string) => getJson<StationDetail>(`/api/v1/stations/${code}`),
-  alerts: () => getJson<{ alerts: RailAlert[]; total: number; active: number }>("/api/v1/alerts/"),
+  station: (code: string) => getJson<StationDetail>(`/api/v1/stations/${encodeURIComponent(code)}`),
+  alerts: (params: Record<string, string | number> = {}) => {
+    const query = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+    return getJson<{ alerts: RailAlert[]; total: number; active: number; page: number; pageSize: number }>(
+      `/api/v1/alerts/${query.size ? `?${query}` : ""}`,
+    );
+  },
+  anomalies: () => getJson<{ counts: Record<string, number>; alerts: RailAlert[]; mode: string }>("/api/v1/anomalies"),
+  rules: () => getJson<{ rules: Record<string, number>; defaults: Record<string, number>; mode: string }>("/api/v1/rules"),
+  updateRule: async (key: string, value: number) => {
+    const res = await fetch(`/api/v1/rules/${encodeURIComponent(key)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, value }),
+    });
+    if (!res.ok) throw new Error(`update rule -> ${res.status}`);
+    return res.json() as Promise<{ updated: string; rules: Record<string, number> }>;
+  },
   createAlert: async (body: Record<string, string>) => {
     const res = await fetch("/api/v1/alerts/", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -39,19 +83,18 @@ export const api = {
   analytics: () => getJson<Analytics>("/api/v1/analytics"),
   zones: () => getJson<{ zones: ZoneInfo[]; total: number }>("/api/v1/zones"),
   weather: (station: string) =>
-    getJson<WeatherResponse>(`/api/v1/weather?station=${station}`),
+    getJson<WeatherResponse>(`/api/v1/weather?station=${encodeURIComponent(station)}`),
+  exportUrl: (format: "json" | "csv" = "json") => `/api/v1/export?format=${format}`,
 };
 
-/** Binary telemetry WebSocket URL. Browser code never hard-codes a backend
- * host: locally it targets :8000, on a hosted preview (port-prefixed host
- * like 3000-<id>.e2b.app) it swaps to the 8000- prefixed host. */
+/** Same-origin WebSocket URL. The Next server/proxy owns backend forwarding;
+ * browser code never hard-codes a backend host or localhost address. Set
+ * NEXT_PUBLIC_WS_URL at build time only for a separately hosted socket. */
 export function telemetryWsUrl(): string {
   const env = process.env.NEXT_PUBLIC_WS_URL;
   if (env) return env;
-  const { protocol, hostname, host } = window.location;
+  if (typeof window === "undefined") return "/api/v1/stream";
+  const { protocol, host } = window.location;
   const wsProto = protocol === "https:" ? "wss:" : "ws:";
-  if (/^\d+-/.test(host)) {
-    return `${wsProto}//${host.replace(/^\d+-/, "8000-")}/api/v1/stream`;
-  }
-  return `${wsProto}//${hostname}:8000/api/v1/stream`;
+  return `${wsProto}//${host}/api/v1/stream`;
 }
