@@ -1,8 +1,8 @@
 # Traintrack — "More Advanced, More Polished, Work‑Free" Plan
 
-> Status of this document: **approved implementation scope; work in progress.**
-> This is not a completion claim. The current branch contains the W1→W8 implementation
-> pass and its remaining validation/audit work is tracked here and in the PR description.
+> **Superseded planning document (2026-12-26):** use `IMPROVEMENT_ROADMAP.md` for the current
+> phase status and execution contract. This file is retained as historical brainstorming; its
+> W1→W8 labels are not completion claims.
 > DEMO/NTES labels are mandatory; replay returns recorded observations only and never
 > invents historical telemetry when recordings are missing.
 
