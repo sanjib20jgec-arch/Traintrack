@@ -1,0 +1,16 @@
+.git/
+.env*
+.next/cache/
+node_modules/.cache/
+node_modules/cesium/
+node_modules/@cesium/
+.cache/
+.turbo/
+coverage/
+tests/
+*.map
+*.d.ts
+*.tsbuildinfo
+!node_modules/
+!.next/
+!public/

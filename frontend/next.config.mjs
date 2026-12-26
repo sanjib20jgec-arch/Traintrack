@@ -1,10 +1,11 @@
 /** @type {import('next').NextConfig} */
-const backend = process.env.NEXT_BACKEND_URL || "http://127.0.0.1:8000";
+const backend = process.env.NEXT_BACKEND_URL;
 const nextConfig = {
   skipTrailingSlashRedirect: true,
-  // REST is proxied server-side so browser code only ever uses relative
-  // URLs (works on localhost and behind a hosted preview proxy alike).
+  // When NEXT_BACKEND_URL is set, proxy REST to the FastAPI backend.
+  // Otherwise, Next.js App Router /api/v1/* routes serve the unified webapp.
   async rewrites() {
+    if (!backend) return [];
     return [{ source: "/api/v1/:path*", destination: `${backend}/api/v1/:path*` }];
   },
 };

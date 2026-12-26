@@ -37,3 +37,4 @@ frontend/next-env.d.ts
 !.env.example
 
 backend/data/railgrid/
+backend/vendor/

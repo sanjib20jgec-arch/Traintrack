@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "prime-codex-htpdm",
+    "production": "prime-codex-htpdm"
+  }
+}
