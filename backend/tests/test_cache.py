@@ -1,10 +1,13 @@
 """Reference/weather cache correctness regressions."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import httpx
+import redis
 
+from app.cache import CacheService
 from app.config import settings
 from app.database import connect, init_db, seed_if_empty
 from app.routers import network
@@ -61,3 +64,19 @@ def test_weather_cache_separates_nearby_stations(tmp_path: Path, monkeypatch):
         assert len(calls) == 2
     finally:
         network._weather_cache.clear()
+
+
+def test_redis_connection_errors_do_not_log_credentials(monkeypatch, caplog):
+    connection_url = "redis://user:super-secret@example.invalid/0"
+
+    def fail_connection(*args, **kwargs):
+        raise RuntimeError(f"could not connect to {connection_url}")
+
+    monkeypatch.setattr(redis.Redis, "from_url", fail_connection)
+    with caplog.at_level(logging.WARNING, logger="br3d.cache"):
+        service = CacheService(connection_url)
+
+    assert service.backend == "in-memory"
+    assert connection_url not in caplog.text
+    assert "super-secret" not in caplog.text
+    assert "RuntimeError" in caplog.text

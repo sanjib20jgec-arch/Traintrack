@@ -6,12 +6,26 @@ import type { LiveFrame } from "../lib/types";
 
 export { decodeFrames } from "../lib/telemetry";
 
-export function useTelemetry() {
+export function useTelemetry(activeTrainNumbers?: ReadonlySet<string>) {
   const [live, setLive] = useState<Map<string, LiveFrame>>(new Map());
   const [connected, setConnected] = useState(false);
   const [lastFrameAt, setLastFrameAt] = useState<Date | null>(null);
   const [stale, setStale] = useState(false);
   const retry = useRef(0);
+  const activeRef = useRef<ReadonlySet<string> | null>(activeTrainNumbers ?? null);
+
+  useEffect(() => {
+    activeRef.current = activeTrainNumbers ?? null;
+    if (!activeTrainNumbers) return;
+    // Remove frames as soon as REST says a train left the roster. Merely
+    // hiding it in the map would let an old frame reappear if it returns.
+    setLive((prev) => {
+      const next = new Map(
+        [...prev].filter(([number]) => activeTrainNumbers.has(number)),
+      );
+      return next.size === prev.size ? prev : next;
+    });
+  }, [activeTrainNumbers]);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -56,8 +70,11 @@ export function useTelemetry() {
           if (ev.data.byteLength >= 16) {
             // decodeFrames ignores a trailing partial frame; a malformed middle
             // frame is never allowed to shift subsequent offsets.
-            const frames = decodeFrames(ev.data);
-            // An invalid/empty payload is not evidence of a fresh observation.
+            const frames = decodeFrames(ev.data).filter((frame) =>
+              !activeRef.current || activeRef.current.has(frame.train_number)
+            );
+            // An invalid/empty payload, or only frames for an already removed
+            // train, is not evidence of a fresh observation for this roster.
             if (frames.length === 0) return;
             const receivedAt = new Date().toISOString();
             lastFrameMs = Date.now();

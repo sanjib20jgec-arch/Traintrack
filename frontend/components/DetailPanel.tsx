@@ -1,8 +1,9 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import type { HistoricalSession, LatLng, Overview, StationDetail, StationTrainEntry, TrainDetail, WeatherResponse } from "../lib/types";
+import type { DataContract, HistoricalSession, LatLng, Overview, StationDetail, StationTrainEntry, TrainDetail, WeatherResponse } from "../lib/types";
 import { useReducedMotion } from "../hooks/useReducedMotion";
+import DataSourcePanel from "./DataSourcePanel";
 import { useI18n } from "./I18nProvider";
 
 function WeatherBox({ stationCode }: { stationCode: string }) {
@@ -50,7 +51,7 @@ function Speedometer({ speed }: { speed: number | null }) {
     <div className="gauge-wrap">
       <svg width="160" height="104" viewBox="0 0 160 104" role="img" aria-label={t("speedAria", { speed: speed === null ? t("unknown") : Math.round(speed) })}>
         <path d={`M ${pt(-120)[0]} ${pt(-120)[1]} A ${r} ${r} 0 1 1 ${pt(120)[0]} ${pt(120)[1]}`} fill="none" stroke="var(--input-bg)" strokeWidth="9" strokeLinecap="round" />
-        <path d={`M ${x1} ${y1} A ${r} ${r} 0 ${clamped > 80 ? 1 : 0} 1 ${x2} ${y2}`} fill="none" stroke="var(--orange)" strokeWidth="9" strokeLinecap="round" />
+        {speed !== null && <path d={`M ${x1} ${y1} A ${r} ${r} 0 ${clamped > 80 ? 1 : 0} 1 ${x2} ${y2}`} fill="none" stroke="var(--orange)" strokeWidth="9" strokeLinecap="round" />}
         <text x="80" y="66" textAnchor="middle" fill="var(--text)" fontSize="24" fontWeight="800">{speed === null ? "—" : Math.round(speed)}</text>
         <text x="80" y="84" textAnchor="middle" fill="var(--muted)" fontSize="11">km/h</text>
       </svg>
@@ -64,6 +65,10 @@ interface Props {
   overview: Overview | null;
   loading?: boolean;
   liveMode?: boolean;
+  meta?: DataContract | null;
+  metaError?: boolean;
+  focusSignal?: number;
+  onPlaybackChange?: (playing: boolean) => void;
   autoPlayReplay?: boolean;
   onClose: () => void;
   onSelectStation: (c: string) => void;
@@ -79,6 +84,25 @@ export default function DetailPanel(p: Props) {
   const [playing, setPlaying] = useState(false);
   const [alertMsg, setAlertMsg] = useState("");
   const playRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const selectionKey = `${p.train?.train_number ?? ""}:${p.station?.code ?? ""}`;
+  const hasSelection = Boolean(p.train || p.station);
+  const onPlaybackChange = p.onPlaybackChange;
+  const onReplay = p.onReplay;
+
+  useEffect(() => {
+    if (!p.focusSignal || !hasSelection) return;
+    const panel = panelRef.current;
+    if (!panel || typeof window === "undefined" || typeof window.matchMedia !== "function" ||
+        !window.matchMedia("(max-width: 900px)").matches) return;
+    panel.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+    panel.focus({ preventScroll: true });
+  }, [p.focusSignal, hasSelection, selectionKey, reducedMotion]);
+
+  useEffect(() => {
+    onPlaybackChange?.(playing && !reducedMotion);
+  }, [playing, reducedMotion, onPlaybackChange]);
+  useEffect(() => () => { onPlaybackChange?.(false); }, [onPlaybackChange]);
 
   const trainNo = p.train?.train_number ?? null;
   useEffect(() => {
@@ -115,10 +139,10 @@ export default function DetailPanel(p: Props) {
   }, [playing, session, reducedMotion]);
 
   useEffect(() => {
-    if (!p.train || !session || !session.points.length) return;
+    if (!trainNo || !session || session.train_number !== trainNo || !session.points.length) return;
     const point = session.points[Math.min(idx, session.points.length - 1)];
-    if (point) p.onReplay({ train_number: p.train.train_number, lat: point.lat, lng: point.lng });
-  }, [idx, session, p.train]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (point) onReplay({ train_number: trainNo, lat: point.lat, lng: point.lng });
+  }, [idx, session, trainNo, onReplay]);
 
   const raiseAlert = async () => {
     if (!p.train) return;
@@ -164,7 +188,7 @@ export default function DetailPanel(p: Props) {
       </section>
     );
     return (
-      <aside className="detail-panel" aria-label={`${station.code} — ${station.name}`}>
+      <aside ref={panelRef} tabIndex={-1} className="detail-panel selection-open" aria-label={`${station.code} — ${station.name}`}>
         <div className="detail-inner">
           <div className="detail-heading-row">
             <div><h2 aria-live="polite">{station.code} — {station.name}</h2>
@@ -172,6 +196,7 @@ export default function DetailPanel(p: Props) {
               <div className="muted">{t("directLink")}: <a href={`/station/${station.code}`}>/station/{station.code}</a></div></div>
             <button type="button" className="small-btn" onClick={p.onClose}>{t("close")}</button>
           </div>
+          <DataSourcePanel meta={p.meta} error={p.metaError} />
           <WeatherBox stationCode={station.code} />
           {col("arrivals", "arrivals", station.arriving_trains)}
           {col("departures", "departures", station.departing_trains)}
@@ -187,7 +212,7 @@ export default function DetailPanel(p: Props) {
     const point = session?.points[Math.min(idx, Math.max(0, session.points.length - 1))];
     const locale = language === "en" ? "en-IN" : language;
     return (
-      <aside className="detail-panel" aria-label={`${train.train_number} ${train.train_name}`}>
+      <aside ref={panelRef} tabIndex={-1} className="detail-panel selection-open" aria-label={`${train.train_number} ${train.train_name}`}>
         <div className="detail-inner">
           <div className="detail-heading-row">
             <div><h2 aria-live="polite">{train.train_number} {train.train_name}</h2>
@@ -196,6 +221,7 @@ export default function DetailPanel(p: Props) {
             <button type="button" className="small-btn" onClick={p.onClose}>{t("close")}</button>
           </div>
 
+          <DataSourcePanel meta={p.meta} error={p.metaError} />
           <Speedometer speed={train.speed_kmh} />
           <div className="kv-grid">
             <div className="kv"><div className="k">{t("delay")}</div><div className="v" style={{ color: delay !== null && delay >= 30 ? "var(--red)" : undefined }}>
@@ -258,6 +284,7 @@ export default function DetailPanel(p: Props) {
     <aside className="detail-panel" aria-label={t("nationalOverview")}><div className="detail-inner">
       <h2>{t("nationalOverview")}</h2>
       <p className="muted">{t(p.liveMode ? "liveSelectPrompt" : "selectPrompt")}</p>
+      <DataSourcePanel meta={p.meta} error={p.metaError} />
       {overview ? (
         <>
           <div className="kv-grid">

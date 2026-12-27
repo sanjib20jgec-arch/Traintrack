@@ -83,4 +83,13 @@ describe("position merging (WS preferred over REST)", () => {
     const live = new Map([["12951", { train_number: "12951", lat: 21, lng: 74, heading: null, delay_minutes: null }]]);
     expect(mergeHeadings(trains, live).get("12951")).toBeNull();
   });
+
+  it("does not recreate a removed train from a retained WebSocket frame", () => {
+    const live = new Map([
+      ["12951", { train_number: "12951", lat: 21, lng: 74, heading: 33, delay_minutes: 5 }],
+      ["99999", { train_number: "99999", lat: 25, lng: 78, heading: 90, delay_minutes: 10 }],
+    ]);
+    expect(mergePositions(trains, live).has("99999")).toBe(false);
+    expect(mergeHeadings(trains, live).has("99999")).toBe(false);
+  });
 });

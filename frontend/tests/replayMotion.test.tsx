@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../components/I18nProvider";
 import DetailPanel from "../components/DetailPanel";
@@ -53,5 +53,59 @@ describe("replay motion preference", () => {
     vi.mocked(api.historical).mockResolvedValue(history);
     render(<I18nProvider><DetailPanel train={train} station={null} overview={null} autoPlayReplay onClose={vi.fn()} onSelectStation={vi.fn()} onReplay={vi.fn()} onRaisedAlert={vi.fn()} /></I18nProvider>);
     expect(await screen.findByRole("button", { name: "Pause" })).toBeInTheDocument();
+  });
+
+  it("reports replay playback state for refresh scheduling", async () => {
+    motionPreference(false);
+    vi.mocked(api.historical).mockResolvedValue(history);
+    const onPlaybackChange = vi.fn();
+    render(<I18nProvider><DetailPanel train={train} station={null} overview={null} autoPlayReplay onPlaybackChange={onPlaybackChange} onClose={vi.fn()} onSelectStation={vi.fn()} onReplay={vi.fn()} onRaisedAlert={vi.fn()} /></I18nProvider>);
+    expect(await screen.findByRole("button", { name: "Pause" })).toBeInTheDocument();
+    await waitFor(() => expect(onPlaybackChange).toHaveBeenLastCalledWith(true));
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await waitFor(() => expect(onPlaybackChange).toHaveBeenLastCalledWith(false));
+  });
+
+  it("does not draw a zero-speed needle for unknown telemetry", async () => {
+    motionPreference(true);
+    vi.mocked(api.historical).mockResolvedValue(history);
+    const { container } = render(<I18nProvider><DetailPanel train={{ ...train, speed_kmh: null }} station={null} overview={null} onClose={vi.fn()} onSelectStation={vi.fn()} onReplay={vi.fn()} onRaisedAlert={vi.fn()} /></I18nProvider>);
+    const gauge = container.querySelector<HTMLElement>(".gauge-wrap") as HTMLElement;
+    expect(gauge).toHaveTextContent("—");
+    expect(gauge).not.toHaveTextContent("0");
+    expect(gauge.querySelector("path[stroke='var(--orange)']")).toBeNull();
+  });
+
+  it("focuses a mobile detail sheet for a new selection", async () => {
+    vi.stubGlobal("matchMedia", vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })));
+    vi.mocked(api.historical).mockResolvedValue(history);
+    const { container } = render(<I18nProvider><DetailPanel train={train} station={null} overview={null} focusSignal={1} onClose={vi.fn()} onSelectStation={vi.fn()} onReplay={vi.fn()} onRaisedAlert={vi.fn()} /></I18nProvider>);
+    const panel = container.querySelector<HTMLElement>(".detail-panel") as HTMLElement;
+    await waitFor(() => expect(panel).toHaveFocus());
+    expect(panel).toHaveClass("selection-open");
+  });
+
+  it("does not emit a replay update for an equivalent train object", async () => {
+    motionPreference(true);
+    vi.mocked(api.historical).mockResolvedValue(history);
+    const onReplay = vi.fn();
+    const onClose = vi.fn();
+    const onSelectStation = vi.fn();
+    const onRaisedAlert = vi.fn();
+    const panel = (value: TrainDetail) => (
+      <I18nProvider><DetailPanel train={value} station={null} overview={null} onClose={onClose}
+        onSelectStation={onSelectStation} onReplay={onReplay} onRaisedAlert={onRaisedAlert} /></I18nProvider>
+    );
+    const { rerender } = render(panel(train));
+    await waitFor(() => expect(onReplay).toHaveBeenCalledWith(
+      expect.objectContaining({ train_number: "T001", lat: 21 }),
+    ));
+    onReplay.mockClear();
+
+    rerender(panel({ ...train }));
+    await act(async () => { await Promise.resolve(); });
+    expect(onReplay).not.toHaveBeenCalled();
   });
 });

@@ -510,6 +510,21 @@ def test_rate_limiter_evicts_when_full():
     assert len(lim._buckets) <= 3
 
 
+def test_rate_limiter_uses_distributed_counter_when_available(monkeypatch):
+    from app.ratelimit import TokenBucketLimiter
+
+    calls = []
+
+    def distributed(key, window_seconds=60):
+        calls.append((key, window_seconds))
+        return 2
+
+    monkeypatch.setattr("app.cache.cache.incr_window", distributed)
+    limiter = TokenBucketLimiter(capacity=1, refill_per_second=0)
+    assert limiter.allow("192.0.2.1") is False
+    assert calls == [("rl:192.0.2.1", 60)]
+
+
 def test_rate_limit_middleware_returns_retryable_429(client, monkeypatch):
     import app.cache as cache_module
     from app import middleware

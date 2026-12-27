@@ -30,7 +30,7 @@ export interface RailData {
 /** REST polling (5s) for dashboard data; live positions come from useTelemetry.
  * The station list is large (~9.7k reference rows) and effectively static,
  * so it is fetched once on mount (and on manual refresh), not every poll. */
-export function useRailData(): RailData {
+export function useRailData(paused = false): RailData {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [trains, setTrains] = useState<TrainListItem[]>([]);
   const [stations, setStations] = useState<StationListItem[]>([]);
@@ -48,15 +48,19 @@ export function useRailData(): RailData {
   const stationsLoaded = useRef(false);
   const feedStatsLoaded = useRef(false);
   const firstLoad = useRef(true);
+  const request = useRef(0);
+  const pausedRef = useRef(paused);
+  const wasPaused = useRef(paused);
 
   const load = useCallback(async (includeStations = false) => {
+    const requestId = ++request.current;
     if (firstLoad.current) setLoading(true);
     try {
       const wantStations = includeStations || !stationsLoaded.current;
       // allSettled semantics: one failing endpoint must not blank the refresh.
       const { values, failed: failedKeys } = await settleAll({
         overview: api.overview(),
-        trains: api.trains(),
+        trains: api.allTrains(),
         alerts: api.alerts(),
         routes: api.routes(),
         analytics: api.analytics(),
@@ -64,10 +68,12 @@ export function useRailData(): RailData {
         stations: wantStations ? api.stations() : Promise.resolve(null),
         feedStats: feedStatsLoaded.current ? Promise.resolve(null) : api.feedStats().catch(() => null),
       });
-      if (!alive.current) return;
+      if (!alive.current || requestId !== request.current) return;
       firstLoad.current = false;
       setLoading(false);
-      setError(false);
+      // settleAll absorbs endpoint rejections, so an all-core-source failure
+      // must be derived from the settled values rather than from a thrown error.
+      setError(!values.overview && !values.trains);
       if (values.overview) setOverview(values.overview);
       if (values.trains) setTrains(values.trains.trains);
       if (values.alerts) setAlerts(values.alerts.alerts);
@@ -85,7 +91,7 @@ export function useRailData(): RailData {
       setConnected(Boolean(values.overview || values.trains));
       if (values.overview || values.trains) setLastUpdated(new Date());
     } catch {
-      if (alive.current) {
+      if (alive.current && requestId === request.current) {
         firstLoad.current = false;
         setLoading(false);
         setError(true);
@@ -97,9 +103,17 @@ export function useRailData(): RailData {
   useEffect(() => {
     alive.current = true;
     void load(true);
-    const t = setInterval(() => { void load(false); }, 5000);
+    const t = setInterval(() => {
+      if (!pausedRef.current) void load(false);
+    }, 5000);
     return () => { alive.current = false; clearInterval(t); };
   }, [load]);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+    if (wasPaused.current && !paused) void load(false);
+    wasPaused.current = paused;
+  }, [paused, load]);
 
   // Core polling (including alert resolution) must not re-download the large
   // station roster. Manual/full refreshes can explicitly opt in.

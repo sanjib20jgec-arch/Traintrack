@@ -60,6 +60,12 @@ class Settings:
     # Authorized external feed (disabled unless BR3D_NTES_FEED_URL is configured).
     ntes_feed_url: str = os.getenv("BR3D_NTES_FEED_URL", "").strip()
     ntes_api_key: str = os.getenv("BR3D_NTES_API_KEY", "").strip()
+    # Operator-supplied provenance. These are deliberately optional: the
+    # application must never invent a licence, dataset date, or schema version.
+    feed_source_name: str = os.getenv("BR3D_FEED_SOURCE_NAME", "").strip()
+    feed_schema_version: str = os.getenv("BR3D_FEED_SCHEMA_VERSION", "").strip()
+    feed_license: str = os.getenv("BR3D_FEED_LICENSE", "").strip()
+    feed_dataset_date: str = os.getenv("BR3D_FEED_DATASET_DATE", "").strip()
     ntes_poll_seconds: float = float(os.getenv("BR3D_NTES_POLL_SECONDS", "120"))
     feed_timeout_seconds: float = float(os.getenv("BR3D_FEED_TIMEOUT_SECONDS", "8"))
     feed_max_records: int = int(os.getenv("BR3D_FEED_MAX_RECORDS", "50000"))

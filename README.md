@@ -136,6 +136,19 @@ headers are trusted only from that proxy.
 memory counters, and SQLite database/observation growth gauges. Cache keys and values are not
 exported.
 
+## Dashboard interaction
+
+- Press `/` to focus search, use arrow keys to move through train rows, and press
+  `Escape` to close the current detail panel. Filter result counts are announced
+  to assistive technology.
+- Dashboard URLs preserve `q`, `status`, `zone`, `division`, `train`, `station`,
+  and `tab` parameters, so Share view copies the complete filtered view.
+- On small screens, selecting a train or station opens a focused bottom sheet.
+  Background REST polling pauses while search is focused or replay is playing and
+  resumes afterward; WebSocket telemetry remains active.
+- The detail panel's **Data source** section uses `/api/v1/meta`; unknown provider
+  provenance and telemetry remain explicitly unknown.
+
 ## Reference data and geometry
 
 The default database is seeded locally. To import the larger open reference dataset, use
@@ -152,6 +165,8 @@ boundary, not an authoritative administrative boundary.
 Backend settings use the `BR3D_` prefix; see `backend/.env.example`. Important settings
 include database path, tick rate, retention, health thresholds, WebSocket limits, CORS,
 origin allowlists, authentication keys, and optional authorized-feed/weather providers.
+`BR3D_REDIS_URL` is a **backend** setting for optional Redis cache and distributed
+rate-limit counters; without it, single-process DEMO uses the in-memory fallback.
 
 Frontend runtime settings:
 
@@ -189,6 +204,13 @@ a snapshot. Do not scrape undocumented NTES endpoints; use an authorized feed an
 verify its payload contract before claiming a live all-India count. The
 `/network/feed-stats` response keeps RailGrid/eRail reference totals separate from
 `live_train_count`, `live_last_feed_at`, and `live_data_freshness`.
+
+`/api/v1/meta` describes the data contract: DEMO/pending/live mode, authorized
+full-snapshot identity and incrementality, the definition of `active`, freshness
+thresholds, and resource limits. Operators can declare feed provenance with
+`BR3D_FEED_SOURCE_NAME`, `BR3D_FEED_SCHEMA_VERSION`, `BR3D_FEED_LICENSE`, and
+`BR3D_FEED_DATASET_DATE`. Unspecified values remain `null`; the application does
+not invent a licence, dataset date, or provider schema version.
 
 Do not put backend secrets in `NEXT_PUBLIC_*` variables; they would be exposed to browsers.
 
