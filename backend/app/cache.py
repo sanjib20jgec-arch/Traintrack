@@ -38,9 +38,11 @@ class CacheService:
             )
             client.ping()
             self._client = client
-            log.info("Connected to Redis cache at %s", self._redis_url)
+            # Redis URLs can contain credentials; never log the connection string
+            # or a driver error that may include it.
+            log.info("Connected to Redis cache")
         except Exception as exc:
-            log.warning("Redis unavailable (%s); falling back to in-memory cache", exc)
+            log.warning("Redis unavailable (%s); falling back to in-memory cache", type(exc).__name__)
             self._client = None
 
     @property

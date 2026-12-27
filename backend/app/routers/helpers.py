@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import sqlite3
+from typing import cast
 
 from fastapi import Request
 
 from ..auth import require_role
-from ..simulation import TelemetryHub, live_dict
+from ..simulation import LiveTrain, TelemetryHub, live_dict
 
 _require_operator = require_role("operator")
 
@@ -57,8 +58,26 @@ def require_write_key(request: Request) -> None:
     _require_operator(request)
 
 
-def train_item(row: sqlite3.Row, hub: TelemetryHub) -> dict:
-    lt = hub.get(row["train_number"])
+_UNSET = object()
+
+
+def train_item(
+    row: sqlite3.Row,
+    hub: TelemetryHub,
+    *,
+    live_train: LiveTrain | None | object = _UNSET,
+    live_mode: bool | None = None,
+) -> dict:
+    """Serialize a row, optionally from one captured hub snapshot.
+
+    The optional state is used by paginated list requests so a feed replacement
+    during serialization cannot combine two different roster snapshots.
+    """
+    lt = (
+        hub.get(row["train_number"]) if live_train is _UNSET
+        else cast(LiveTrain | None, live_train)
+    )
+    is_live = hub.live_mode if live_mode is None else live_mode
     item = {
         "train_number": row["train_number"],
         "train_name": row["train_name"],
@@ -75,13 +94,13 @@ def train_item(row: sqlite3.Row, hub: TelemetryHub) -> dict:
     else:
         item.update({
             "current_location": None,
-            "speed_kmh": None if hub.live_mode else 0,
-            "heading": None if hub.live_mode else 0,
-            "delay_minutes": None if hub.live_mode else 0,
+            "speed_kmh": None if is_live else 0,
+            "heading": None if is_live else 0,
+            "delay_minutes": None if is_live else 0,
             "route_progress": 0, "progress_km": 0,
             "total_km": 0, "data_freshness": "unknown", "last_updated": None,
-            "status": "unknown" if hub.live_mode else row["status"],
-            "source": "authorized-feed" if hub.live_mode else "simulator",
+            "status": "unknown" if is_live else row["status"],
+            "source": "authorized-feed" if is_live else "simulator",
         })
     return item
 

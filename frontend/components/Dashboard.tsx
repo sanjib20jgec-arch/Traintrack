@@ -7,8 +7,11 @@ import AccessiblePanel from "./AccessiblePanel";
 import { useRailData } from "../hooks/useRailData";
 import { useTelemetry } from "../hooks/useTelemetry";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
+import { useDataContract } from "../hooks/useDataContract";
+import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { api } from "../lib/api";
 import { mergeHeadings, mergePositions } from "../lib/positions";
+import { applyViewState, normalizeDashboardPath, readViewState } from "../lib/viewState";
 import type { LatLng, StationDetail, TrainDetail } from "../lib/types";
 import type { TranslationValues } from "../lib/i18nTypes";
 import type { MapSettings } from "./map/IndiaVectorMap";
@@ -59,8 +62,17 @@ interface Props {
 
 export default function Dashboard({ initialTrain, initialStation, initialTab, initialAutoPlayReplay }: Props) {
   const { t, language, setLanguage, theme, setTheme } = useI18n();
-  const data = useRailData();
-  const telemetry = useTelemetry();
+  const [searchActive, setSearchActive] = useState(false);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const refreshPaused = searchActive || replayPlaying;
+  const data = useRailData(refreshPaused);
+  const { meta: dataContract, error: dataContractError } = useDataContract(refreshPaused);
+  const activeTrainNumbers = useMemo(
+    () => new Set(data.trains.map((train) => train.train_number)),
+    [data.trains],
+  );
+  const telemetry = useTelemetry(activeTrainNumbers);
+  const [urlReady, setUrlReady] = useState(false);
   const [tab, setTab] = useState<Tab>(initialTab ?? "trains");
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 300);
@@ -79,6 +91,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
   const [rules, setRules] = useState<Record<string, number>>({});
   const [notice, setNotice] = useState<Notice>(null);
   const selectionReturnRef = useRef<HTMLElement | null>(null);
+  const refreshPausedRef = useRef(refreshPaused);
 
   useEffect(() => { setSettings(loadSettings()); }, []);
   useEffect(() => {
@@ -99,35 +112,49 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
   const delays = useMemo(() => {
     const map = new Map<string, number | null>();
     for (const t of data.trains) map.set(t.train_number, t.delay_minutes);
-    telemetry.live.forEach((f, n) => map.set(n, f.delay_minutes));
+    telemetry.live.forEach((f, n) => {
+      if (map.has(n)) map.set(n, f.delay_minutes);
+    });
     return map;
   }, [data.trains, telemetry.live]);
 
-  const writeSelection = useCallback((train: string | null, station: string | null, currentTab = tab) => {
-    if (typeof window === "undefined") return;
-    const url = new URL(window.location.href);
-    if (train) url.searchParams.set("train", train); else url.searchParams.delete("train");
-    if (station) url.searchParams.set("station", station); else url.searchParams.delete("station");
-    if (currentTab !== "trains") url.searchParams.set("tab", currentTab); else url.searchParams.delete("tab");
-    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [tab]);
+  useEffect(() => { refreshPausedRef.current = refreshPaused; }, [refreshPaused]);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const queryTrain = params.get("train") || initialTrain || null;
-    const queryStation = params.get("station") || initialStation || null;
-    const queryTab = params.get("tab") as Tab | null;
+    const view = readViewState(window.location.search);
+    const hasTrainParam = view.train !== null;
+    const hasStationParam = view.station !== null;
+    // A route prop is only a fallback when the URL has no explicit selection.
+    // Otherwise `/station/NDLS?train=T001` would incorrectly reopen NDLS.
+    const queryTrain = hasTrainParam ? view.train : !hasStationParam ? initialTrain ?? null : null;
+    const queryStation = hasStationParam ? view.station : !hasTrainParam ? initialStation ?? null : null;
     if (queryTrain) { setSelectedTrain(queryTrain); setSelectedStation(null); }
-    if (queryStation) { setSelectedStation(queryStation); setSelectedTrain(null); }
-    if (queryTab && ["trains", "stations", "alerts", "analytics"].includes(queryTab)) setTab(queryTab);
-    // Only read the initial deep link; subsequent selections write with replaceState.
+    else if (queryStation) { setSelectedStation(queryStation); setSelectedTrain(null); }
+    if (view.tab && ["trains", "stations", "alerts", "analytics"].includes(view.tab)) setTab(view.tab as Tab);
+    setSearch(view.search);
+    setStatusFilter(view.status);
+    setZoneFilter(view.zone);
+    setDivisionFilter(view.division);
+    setUrlReady(true);
+    // Read the initial deep link once; later changes are written with replaceState.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const changeTab = useCallback((next: Tab) => {
-    setTab(next);
-    writeSelection(selectedTrain, selectedStation, next);
-  }, [writeSelection, selectedTrain, selectedStation]);
+  useEffect(() => {
+    if (!urlReady || typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    const originalPath = `${url.pathname}${url.search}${url.hash}`;
+    const viewState = {
+      train: selectedTrain, station: selectedStation, tab,
+      search, status: statusFilter, zone: zoneFilter, division: divisionFilter,
+    };
+    applyViewState(url, viewState);
+    normalizeDashboardPath(url, viewState);
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    if (next !== originalPath) window.history.replaceState({}, "", next);
+  }, [urlReady, selectedTrain, selectedStation, tab, search, statusFilter, zoneFilter, divisionFilter]);
+
+  const changeTab = useCallback((next: Tab) => { setTab(next); }, []);
 
   useEffect(() => {
     if (!rulesOpen) return;
@@ -142,31 +169,49 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
 
   const selectTrain = useCallback((n: string) => {
     rememberSelectionFocus();
-    setSelectedTrain(n); setSelectedStation(null); setStationDetail(null);
+    setSelectedTrain(n); setSelectedStation(null); setTrainDetail(null); setStationDetail(null); setReplayPlaying(false);
     setFocusSignal((s) => s + 1);
-    writeSelection(n, null);
-  }, [rememberSelectionFocus, writeSelection]);
+  }, [rememberSelectionFocus]);
   const selectStation = useCallback((c: string) => {
     rememberSelectionFocus();
-    setSelectedStation(c); setSelectedTrain(null); setTrainDetail(null); setReplayPosition(null);
+    setSelectedStation(c); setSelectedTrain(null); setTrainDetail(null); setStationDetail(null); setReplayPosition(null); setReplayPlaying(false);
     setFocusSignal((s) => s + 1);
-    writeSelection(null, c);
-  }, [rememberSelectionFocus, writeSelection]);
+  }, [rememberSelectionFocus]);
   const closeDetail = useCallback(() => {
     setSelectedTrain(null); setSelectedStation(null);
-    setTrainDetail(null); setStationDetail(null); setReplayPosition(null);
-    writeSelection(null, null);
+    setTrainDetail(null); setStationDetail(null); setReplayPosition(null); setReplayPlaying(false);
     if (typeof window !== "undefined") {
       window.requestAnimationFrame(() => {
         if (selectionReturnRef.current?.isConnected) selectionReturnRef.current.focus();
         selectionReturnRef.current = null;
       });
     }
-  }, [writeSelection]);
+  }, []);
+
+  const focusSearch = useCallback(() => {
+    if (typeof document === "undefined") return;
+    const input = document.getElementById("train-search");
+    if (input instanceof HTMLInputElement) {
+      input.focus();
+      input.select();
+    }
+  }, []);
+  const handlePlaybackChange = useCallback((playing: boolean) => setReplayPlaying(playing), []);
+  useKeyboardShortcuts({
+    onSearch: focusSearch, onCloseDetail: closeDetail,
+    detailOpen: Boolean(selectedTrain || selectedStation),
+  });
 
   const shareView = async () => {
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      const url = new URL(window.location.href);
+      const viewState = {
+        train: selectedTrain, station: selectedStation, tab,
+        search, status: statusFilter, zone: zoneFilter, division: divisionFilter,
+      };
+      applyViewState(url, viewState);
+      normalizeDashboardPath(url, viewState);
+      await navigator.clipboard.writeText(url.toString());
       setNotice({ key: "shareLinkCopied" });
     } catch {
       setNotice({ key: "copyLink" });
@@ -179,7 +224,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
     const load = () => api.train(selectedTrain)
       .then((d) => { if (alive) setTrainDetail(d); }).catch(() => {});
     load();
-    const t = setInterval(load, 5000);
+    const t = setInterval(() => { if (!refreshPausedRef.current) load(); }, 5000);
     return () => { alive = false; clearInterval(t); };
   }, [selectedTrain]);
 
@@ -189,16 +234,25 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
     const load = () => api.station(selectedStation)
       .then((d) => { if (alive) setStationDetail(d); }).catch(() => {});
     load();
-    const t = setInterval(load, 5000);
+    const t = setInterval(() => { if (!refreshPausedRef.current) load(); }, 5000);
     return () => { alive = false; clearInterval(t); };
   }, [selectedStation]);
 
   const liveSelected = selectedTrain
     ? data.trains.find((t) => t.train_number === selectedTrain) : undefined;
-  const shownTrain: TrainDetail | null = trainDetail && liveSelected
-    ? { ...trainDetail, ...liveSelected, stops: trainDetail.stops, route: trainDetail.route,
-        route_source: trainDetail.route_source, trajectory: trainDetail.trajectory, telemetry: trainDetail.telemetry }
-    : trainDetail;
+  const matchingDetail = trainDetail?.train_number === selectedTrain ? trainDetail : null;
+  const trainBase = liveSelected ?? matchingDetail;
+  const shownTrain: TrainDetail | null = trainBase
+    ? {
+        // Live roster values are the freshest telemetry. Detail-only responses
+        // provide stops/route metadata, and can also open a direct-link sheet
+        // when the train is absent from the current roster.
+        ...matchingDetail, ...trainBase,
+        stops: matchingDetail?.stops ?? [], route: matchingDetail?.route ?? [],
+        route_source: matchingDetail?.route_source ?? "unknown",
+        trajectory: matchingDetail?.trajectory ?? [], telemetry: matchingDetail?.telemetry ?? {},
+      }
+    : null;
 
   const ov = data.overview;
   const liveMode = Boolean(ov?.mode.toUpperCase().startsWith("LIVE"));
@@ -304,6 +358,7 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
           loading={data.loading}
           liveMode={feedMode}
           search={search} setSearch={setSearch} filterQuery={debouncedSearch}
+          onSearchFocus={() => setSearchActive(true)} onSearchBlur={() => setSearchActive(false)}
           statusFilter={statusFilter} setStatusFilter={setStatusFilter}
           zoneFilter={zoneFilter} setZoneFilter={setZoneFilter}
           zones={zones}
@@ -372,7 +427,8 @@ export default function Dashboard({ initialTrain, initialStation, initialTab, in
 
         <DetailPanel
           train={shownTrain} station={stationDetail} overview={ov} loading={data.loading}
-          liveMode={feedMode}
+          liveMode={feedMode} meta={dataContract} metaError={dataContractError}
+          focusSignal={focusSignal} onPlaybackChange={handlePlaybackChange}
           autoPlayReplay={Boolean(initialAutoPlayReplay && selectedTrain === initialTrain)}
           onClose={closeDetail} onSelectStation={selectStation}
           onReplay={setReplayPosition} onRaisedAlert={data.refresh}

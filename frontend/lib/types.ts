@@ -150,6 +150,42 @@ export interface ZoneInfo {
   divisions: { id: number; name: string; code: string; station_count: number }[];
 }
 
+export interface DataContract {
+  contract_version: string;
+  mode: string;
+  provider: {
+    kind: string;
+    name: string | null;
+    configured: boolean;
+    schema_version: string | null;
+    license: string | null;
+    dataset_date: string | null;
+  };
+  snapshot: {
+    id: string | null;
+    run_id: string | null;
+    kind: string;
+    created_at: string | null;
+    complete: boolean | null;
+    incrementality: string | null;
+    train_count: number | null;
+  };
+  active_definition: string;
+  freshness: {
+    fresh_seconds: number;
+    aging_seconds: number;
+    unknown_timestamp_source: string;
+    feed_poll_seconds: number;
+  };
+  reference_data: { live: boolean; count_basis: string };
+  limits: {
+    max_feed_records: number;
+    max_request_body_bytes: number;
+    max_page_size: number;
+    max_websocket_message_bytes: number;
+  };
+}
+
 export interface FeedStats {
   available: boolean;
   snapshot: string;

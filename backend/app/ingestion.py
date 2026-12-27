@@ -526,6 +526,32 @@ def _complete_snapshot(records: list[dict]) -> bool:
     for rec in records:
         if not isinstance(rec, dict):
             return False
+        # This adapter publishes active, full snapshots only. Do not silently
+        # count a cancelled/deleted/inactive entity or reinterpret a differential
+        # lifecycle update as a complete active fleet.
+        deleted_values = (rec.get("is_deleted"), rec.get("deleted"))
+        if any(
+            value is True or str(value or "").strip().lower() in {"1", "true", "yes"}
+            for value in deleted_values
+        ):
+            return False
+        active = rec.get("active")
+        if active in (False, 0) or str(active or "").strip().lower() in {
+            "0", "false", "no", "inactive",
+        }:
+            return False
+        for key in ("status", "train_status", "state"):
+            value = rec.get(key)
+            if value is not None and str(value).strip().lower() in {
+                "cancelled", "canceled", "deleted", "inactive", "completed",
+                "no_data", "diverted", "rescheduled",
+            }:
+                return False
+        relationship = rec.get("schedule_relationship")
+        if relationship is not None and str(relationship).strip() and str(
+            relationship
+        ).strip().upper() not in {"SCHEDULED", "ACTIVE", "RUNNING"}:
+            return False
         number = str(rec.get("train_number") or "").strip()
         if not is_wire_compatible_train_number(number) or number in seen:
             return False
@@ -792,6 +818,12 @@ def poll_authorized_feed(conn: sqlite3.Connection, hub: object) -> int:
         resp = httpx.get(settings.ntes_feed_url, headers=headers, timeout=timeout)
         resp.raise_for_status()
         body = resp.json()
+        if isinstance(body, dict):
+            incrementality = body.get("incrementality")
+            if incrementality is not None and str(incrementality).strip().upper() not in {
+                "FULL", "FULL_DATASET",
+            }:
+                raise ValueError("Only FULL_DATASET authorized snapshots are supported")
         records = body.get("trains", body) if isinstance(body, dict) else body
         if not isinstance(records, list):
             raise ValueError("Feed payload must be a JSON list or {'trains': [...]}")

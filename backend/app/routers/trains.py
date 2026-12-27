@@ -1,11 +1,12 @@
 """Train list/detail + historical replay endpoints."""
 from __future__ import annotations
 
+import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..database import db_session
+from ..database import db_session, reference_revision
 from ..ingestion import historical_session, replay_at
 from ..predictive import predict_stop
 from ..simulation import TelemetryHub
@@ -59,6 +60,17 @@ def list_trains(
     page_size: int = Query(50, ge=1, le=500, alias="pageSize"),
     hub: TelemetryHub = Depends(get_hub),
 ):
+    # Capture one roster for the whole request. Besides making the temporary
+    # state table consistent, the live membership hash detects a same-total
+    # snapshot replacement between separately fetched pages.
+    with hub.lock:
+        live_mode = hub.live_mode
+        active_trains = hub.feed_trains if live_mode else hub.trains
+        roster = sorted(active_trains.values(), key=lambda train: train.train_number)
+        roster_by_number = {train.train_number: train for train in roster}
+        roster_hash = hashlib.sha256(
+            "\0".join(sorted(roster_by_number)).encode("utf-8")
+        ).hexdigest()
     # Live values are copied into a tiny per-request temp table. This lets
     # SQLite own every filter, sort, count, and page without serializing the
     # full fleet to Python on each dashboard poll.
@@ -83,7 +95,7 @@ def list_trains(
     if freshness:
         where.append("LOWER(COALESCE(ls.freshness, 'unknown')) = LOWER(?)")
         params.append(freshness)
-    if not hub.live_mode:
+    if not live_mode:
         # Reference-only rows (including rows without geometry) remain visible
         # in DEMO, but rows created solely for an authorized feed do not.
         where.append(
@@ -114,9 +126,9 @@ def list_trains(
                 None if "delay_minutes" in lt.telemetry_missing else lt.delay_minutes,
                 None if "speed_kmh" in lt.telemetry_missing else lt.speed_kmh,
                 lt.route_progress, lt.status, lt.freshness,
-            ) for lt in hub.snapshot()],
+            ) for lt in roster],
         )
-        join_type = "JOIN" if hub.live_mode else "LEFT JOIN"
+        join_type = "JOIN" if live_mode else "LEFT JOIN"
         from_sql = (
             f" FROM trains t {join_type} temp.live_train_state ls"
             " ON ls.train_number = t.train_number"
@@ -129,8 +141,21 @@ def list_trains(
             + f" ORDER BY {sort_column} {direction}, t.train_number ASC LIMIT ? OFFSET ?",
             [*params, page_size, offset],
         ).fetchall()
-    items = [train_item(r, hub) for r in rows]
-    return {"trains": items, "total": total, "page": page, "pageSize": page_size}
+        roster_revision = (
+            f"feed:{roster_hash}" if live_mode
+            else f"reference:{reference_revision(conn)}"
+        )
+    items = [
+        train_item(
+            r, hub, live_train=roster_by_number.get(r["train_number"]),
+            live_mode=live_mode,
+        )
+        for r in rows
+    ]
+    return {
+        "trains": items, "total": total, "page": page, "pageSize": page_size,
+        "roster_revision": roster_revision,
+    }
 
 
 @router.get("/{train_number}")

@@ -26,6 +26,7 @@ import random
 import sqlite3
 import struct
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -40,6 +41,8 @@ FRAME = struct.Struct(">iiiHh")  # 16 bytes
 # never use them. Clients must render them as unknown, not as zero.
 UNKNOWN_HEADING = 0xFFFF
 UNKNOWN_DELAY = -32768
+FRESHNESS_FRESH_SECONDS = 10
+FRESHNESS_AGING_SECONDS = 60
 
 
 def is_wire_compatible_train_number(value: object) -> bool:
@@ -169,9 +172,9 @@ class LiveTrain:
         if self.timestamp_source == "ingestion":
             return "unknown"
         age = (datetime.now(timezone.utc) - self.last_seen).total_seconds()
-        if age <= 10:
+        if age <= FRESHNESS_FRESH_SECONDS:
             return "fresh"
-        if age <= 60:
+        if age <= FRESHNESS_AGING_SECONDS:
             return "aging"
         return "stale"
 
@@ -184,6 +187,7 @@ class TelemetryHub:
         self.feed_trains: dict[str, LiveTrain] = {}
         self.live_mode = False
         self.last_feed_at: datetime | None = None
+        self.feed_snapshot_id: str | None = None
         # Feed polling runs in a worker thread while FastAPI broadcasts on the
         # event loop. Snapshots are replaced (never mutated in place), and this
         # lock makes the mode/dictionary handoff atomic to readers.
@@ -403,7 +407,10 @@ class TelemetryHub:
         return self.live_mode and self.last_feed_at is None
 
     def replace_feed_snapshot(
-        self, trains: dict[str, LiveTrain], fetched_at: datetime
+        self,
+        trains: dict[str, LiveTrain],
+        fetched_at: datetime,
+        snapshot_id: str | None = None,
     ) -> None:
         """Atomically publish a complete, immutable-by-convention feed snapshot.
 
@@ -415,6 +422,7 @@ class TelemetryHub:
             self.feed_trains = dict(trains)
             self.live_mode = True
             self.last_feed_at = fetched_at
+            self.feed_snapshot_id = snapshot_id or uuid.uuid4().hex
 
     def snapshot(self) -> list[LiveTrain]:
         with self.lock:

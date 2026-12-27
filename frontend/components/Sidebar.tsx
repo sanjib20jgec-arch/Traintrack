@@ -1,12 +1,23 @@
 "use client";
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
+import { filterStations, filterTrains } from "../lib/filters";
 import type { Analytics, RailAlert, StationListItem, TrainListItem } from "../lib/types";
-import { fuzzyMatch } from "../lib/search";
 import { BarList } from "./Charts";
 import { useI18n } from "./I18nProvider";
 import { AlertIcon, ChartIcon, PinIcon, TrainIcon } from "./Icons";
 
 export type Tab = "trains" | "stations" | "alerts" | "analytics";
+
+const VIRTUALIZE_THRESHOLD = 200;
+
+function FilterChip({ label, ariaLabel, onClear }: { label: string; ariaLabel: string; onClear: () => void }) {
+  return (
+    <button type="button" className="small-btn filter-chip" aria-label={ariaLabel} onClick={onClear}>
+      {label} <span aria-hidden="true">×</span>
+    </button>
+  );
+}
 
 interface Props {
   tab: Tab; setTab: (t: Tab) => void;
@@ -16,6 +27,8 @@ interface Props {
   loading?: boolean;
   liveMode?: boolean;
   search: string; setSearch: (s: string) => void;
+  onSearchFocus?: () => void;
+  onSearchBlur?: () => void;
   /** Debounced copy of `search` used for filtering. */
   filterQuery: string;
   statusFilter: string; setStatusFilter: (s: string) => void;
@@ -45,16 +58,16 @@ export default function Sidebar(p: Props) {
     } catch { /* ignore malformed local state */ }
   }, []);
   const q = p.filterQuery.trim();
+  const listRef = useRef<HTMLDivElement>(null);
+  const virtuosoRef = useRef<VirtuosoHandle>(null);
   const formatDelay = (value: number | null) =>
-    value === null ? t("unknown") : value >= 30 ? t("delayValue", { value }) : t("onTime");
-  const trains = p.trains.filter((train) =>
-    fuzzyMatch(q, `${train.train_number} ${train.train_name} ${train.origin} ${train.destination}`) &&
-    (!p.statusFilter || train.status === p.statusFilter) &&
-    (!p.zoneFilter || train.zone === p.zoneFilter));
-  const stations = p.stations.filter((station) =>
-    fuzzyMatch(q, `${station.code} ${station.name}`) &&
-    (!p.zoneFilter || station.zone === p.zoneFilter) &&
-    (!p.divisionFilter || station.division === p.divisionFilter));
+    value === null ? t("unknown") :
+      value < 0 ? t("earlyValue", { value: Math.abs(value) }) :
+        value >= 30 ? t("delayValue", { value }) : t("onTime");
+  const trains = filterTrains(p.trains, { query: q, status: p.statusFilter, zone: p.zoneFilter });
+  const stations = filterStations(p.stations, {
+    query: q, zone: p.zoneFilter, division: p.divisionFilter,
+  });
   // The full network has ~9.7k stations; cap DOM rows and prompt to refine.
   const shownStations = stations.slice(0, 300);
   const saveSearch = () => {
@@ -67,6 +80,7 @@ export default function Sidebar(p: Props) {
   const clearFilters = () => {
     p.setSearch(""); p.setStatusFilter(""); p.setZoneFilter(""); p.setDivisionFilter("");
   };
+  const hasActiveFilters = Boolean(q || p.search.trim() || p.statusFilter || p.zoneFilter || p.divisionFilter);
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
     let next = index;
     if (event.key === "ArrowRight") next = (index + 1) % tabDefinitions.length;
@@ -79,6 +93,49 @@ export default function Sidebar(p: Props) {
     const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
     buttons?.[next]?.focus();
   };
+
+  const focusTrainAt = (index: number) => {
+    const virtualized = trains.length > VIRTUALIZE_THRESHOLD;
+    if (virtualized) virtuosoRef.current?.scrollToIndex(index);
+    const focus = (attempt = 0) => {
+      const button = listRef.current?.querySelector<HTMLButtonElement>(`[data-train-index="${index}"]`);
+      if (button) { button.focus(); return; }
+      // Virtuoso renders the destination after its scroll update; retry briefly
+      // instead of leaving keyboard focus on an off-screen row.
+      if (virtualized && attempt < 10) window.setTimeout(() => focus(attempt + 1), 50);
+    };
+    if (virtualized) window.setTimeout(() => focus(), 0);
+    else if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(() => focus());
+    else focus();
+  };
+  const handleTrainKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    let nextIndex = index;
+    if (event.key === "ArrowDown") nextIndex = Math.min(index + 1, trains.length - 1);
+    if (event.key === "ArrowUp") nextIndex = Math.max(index - 1, 0);
+    if (event.key === "Home") nextIndex = 0;
+    if (event.key === "End") nextIndex = trains.length - 1;
+    if (nextIndex !== index) focusTrainAt(nextIndex);
+  };
+  const renderTrain = (train: TrainListItem, index: number) => (
+    <button key={train.train_number} type="button" data-train-index={index}
+      aria-pressed={p.selectedTrain === train.train_number} aria-keyshortcuts="ArrowUp ArrowDown Home End"
+      className={`list-item${p.selectedTrain === train.train_number ? " selected" : ""}`}
+      onClick={() => p.onSelectTrain(train.train_number)}
+      onKeyDown={(event) => handleTrainKeyDown(event, index)}>
+      <div className="tt">
+        <span>{train.train_number} · {train.train_name}</span>
+        <span className={`pill ${train.delay_minutes === null ? "grey" : train.delay_minutes >= 30 ? "red" : "green"}`}>
+          {formatDelay(train.delay_minutes)}
+        </span>
+        {(p.streamStale || train.data_freshness === "stale") && <span className="pill red">{t("stale")}</span>}
+      </div>
+      <div className="tm">{train.origin} → {train.destination} · {train.zone} · {train.category}</div>
+      <div className="tm">{train.speed_kmh === null ? "—" : `${Math.round(train.speed_kmh)} km/h`} · {Math.round(train.route_progress * 100)}% · {localize(train.data_freshness)}</div>
+      {Boolean(train.anomaly_types?.length) && <div className="tm anomaly-text">⚠ {train.anomaly_types?.map((type) => localize(type)).join(", ")}</div>}
+    </button>
+  );
 
   return (
     <aside className="sidebar">
@@ -97,7 +154,8 @@ export default function Sidebar(p: Props) {
       <div className="side-tools">
         <label className="sr-only" htmlFor="train-search">{t("searchLabel")}</label>
         <input id="train-search" className="search-input" placeholder={t("searchPlaceholder")}
-          value={p.search} onChange={(e) => p.setSearch(e.target.value)} />
+          aria-keyshortcuts="/" value={p.search} onChange={(e) => p.setSearch(e.target.value)}
+          onFocus={p.onSearchFocus} onBlur={p.onSearchBlur} />
         <div className="filter-row">
           <button className="small-btn" onClick={saveSearch} disabled={!p.search.trim()}>{t("saveSearch")}</button>
           <button className="small-btn" onClick={clearFilters}>{t("clearFilters")}</button>
@@ -123,37 +181,55 @@ export default function Sidebar(p: Props) {
             {p.divisions.map((d) => <option key={d} value={d}>{d}</option>)}
           </select>
         )}
+        {hasActiveFilters && (
+          <div className="active-filters" aria-label={t("activeFilters")}>
+            {p.search.trim() && <FilterChip label={`${t("searchLabel")}: ${p.search.trim()}`}
+              ariaLabel={t("removeFilter", { filter: t("searchLabel") })} onClear={() => p.setSearch("")} />}
+            {p.statusFilter && <FilterChip label={`${t("alertStatus")}: ${localize(p.statusFilter)}`}
+              ariaLabel={t("removeFilter", { filter: t("alertStatus") })} onClear={() => p.setStatusFilter("")} />}
+            {p.zoneFilter && <FilterChip label={`${t("zone")}: ${p.zoneFilter}`}
+              ariaLabel={t("removeFilter", { filter: t("zone") })} onClear={() => p.setZoneFilter("")} />}
+            {p.divisionFilter && <FilterChip label={`${t("division")}: ${p.divisionFilter}`}
+              ariaLabel={t("removeFilter", { filter: t("division") })} onClear={() => p.setDivisionFilter("")} />}
+          </div>
+        )}
+        {p.tab === "trains" && <p className="muted keyboard-hint">{t("keyboardHint")}</p>}
       </div>
 
       <>
       <div
-        className="side-list" id={`rail-panel-${p.tab}`} role="tabpanel" aria-labelledby={`rail-tab-${p.tab}`} aria-busy={p.loading}
+        ref={listRef} className="side-list" id={`rail-panel-${p.tab}`} role="tabpanel" aria-labelledby={`rail-tab-${p.tab}`} aria-busy={p.loading}
       >
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {p.tab === "trains" ? t("trainResultCount", { count: trains.length }) :
+            p.tab === "stations" ? t("stationResultCount", { count: stations.length }) : ""}
+        </div>
         {p.loading && ((p.tab === "trains" && trains.length === 0) || (p.tab === "stations" && stations.length === 0) || (p.tab === "alerts" && p.alerts.length === 0) || (p.tab === "analytics" && !p.analytics)) && (
           <p className="muted loading-state" role="status">{t("loading")}</p>
         )}
         {p.tab === "trains" && (
           <>
-            <p className="muted" aria-live="polite">
+            <p className="muted">
               {t(p.liveMode ? "liveTrainListSummary" : "trainListSummary", { count: trains.length })}
             </p>
-            {trains.map((train) => (
-              <button key={train.train_number} type="button" aria-pressed={p.selectedTrain === train.train_number}
-                className={`list-item${p.selectedTrain === train.train_number ? " selected" : ""}`}
-                onClick={() => p.onSelectTrain(train.train_number)}>
-                <div className="tt">
-                  <span>{train.train_number} · {train.train_name}</span>
-                  <span className={`pill ${train.delay_minutes === null ? "grey" : train.delay_minutes >= 30 ? "red" : "green"}`}>
-                    {formatDelay(train.delay_minutes)}
-                  </span>
-                  {(p.streamStale || train.data_freshness === "stale") && <span className="pill red">{t("stale")}</span>}
-                </div>
-                <div className="tm">{train.origin} → {train.destination} · {train.zone} · {train.category}</div>
-                <div className="tm">{train.speed_kmh === null ? "—" : `${Math.round(train.speed_kmh)} km/h`} · {Math.round(train.route_progress * 100)}% · {localize(train.data_freshness)}</div>
-                {Boolean(train.anomaly_types?.length) && <div className="tm anomaly-text">⚠ {train.anomaly_types?.map((type) => localize(type)).join(", ")}</div>}
-              </button>
-            ))}
-            {trains.length === 0 && !p.loading && <p className="muted">{t("noTrainsBackend")}</p>}
+            {trains.length > VIRTUALIZE_THRESHOLD ? (
+              <Virtuoso
+                ref={virtuosoRef}
+                data={trains}
+                computeItemKey={(_, train) => train.train_number}
+                itemContent={(index, train) => renderTrain(train, index)}
+                increaseViewportBy={100}
+                initialItemCount={20}
+                className="virtualized-train-list"
+                style={{ height: 420 }}
+              />
+            ) : trains.map((train, index) => renderTrain(train, index))}
+            {trains.length === 0 && !p.loading && (
+              <div className="empty-state">
+                <p className="muted">{hasActiveFilters ? t("noTrains") : t("noTrainsBackend")}</p>
+                {hasActiveFilters && <button type="button" className="small-btn" onClick={clearFilters}>{t("clearFilters")}</button>}
+              </div>
+            )}
           </>
         )}
 
@@ -170,7 +246,12 @@ export default function Sidebar(p: Props) {
                 <div className="tm">{t("stationListMeta", { zone: station.zone_name || station.zone, division: station.division, suffix: t("divisionSuffix") })}</div>
               </button>
             ))}
-            {stations.length === 0 && !p.loading && <p className="muted">{t("noStations")}</p>}
+            {stations.length === 0 && !p.loading && (
+              <div className="empty-state">
+                <p className="muted">{t("noStations")}</p>
+                {hasActiveFilters && <button type="button" className="small-btn" onClick={clearFilters}>{t("clearFilters")}</button>}
+              </div>
+            )}
           </>
         )}
 

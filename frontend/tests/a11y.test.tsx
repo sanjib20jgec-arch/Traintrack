@@ -113,10 +113,53 @@ describe("keyboard and accessible UI", () => {
     expect(document.querySelectorAll("tbody tr")).toHaveLength(6);
   });
 
+  it("virtualizes a large sidebar roster without removing the accessible index", async () => {
+    const trains = Array.from({ length: 205 }, (_, index) => ({
+      ...train, train_number: `T${String(index).padStart(3, "0")}`, train_name: `Train ${index}`,
+    }));
+    render(<I18nProvider><Sidebar {...sidebarProps({ trains })} /></I18nProvider>);
+    const virtualized = document.querySelector(".virtualized-train-list");
+    expect(virtualized).toBeInTheDocument();
+    const renderedRows = virtualized?.querySelectorAll(".list-item") ?? [];
+    expect(renderedRows.length).toBeGreaterThan(0);
+    expect(renderedRows.length).toBeLessThan(trains.length);
+    const results = await axe.run(document.body, { rules: { "color-contrast": { enabled: false } } });
+    const severe = results.violations.filter((violation) => ["serious", "critical"].includes(violation.impact ?? ""));
+    expect(severe.map((violation) => ({ id: violation.id, nodes: violation.nodes.map((node) => node.target) }))).toEqual([]);
+  });
+
+  it("moves train focus with arrow keys and exposes removable filter chips", async () => {
+    const second = { ...train, train_number: "T002", train_name: "Second Express" };
+    const setSearch = vi.fn();
+    render(<I18nProvider><Sidebar {...sidebarProps({ trains: [train, second], search: "T001", filterQuery: "", setSearch })} /></I18nProvider>);
+    const first = screen.getByText("T001 · Test Express").closest("button") as HTMLButtonElement;
+    const next = screen.getByText("T002 · Second Express").closest("button") as HTMLButtonElement;
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    await waitFor(() => expect(next).toHaveFocus());
+    fireEvent.click(screen.getByRole("button", { name: "Remove Search train number, name, or station filter" }));
+    expect(setSearch).toHaveBeenCalledWith("");
+  });
+
   it("reports no serious or critical axe issues in the core sidebar/index flow", async () => {
     render(<I18nProvider><div className="app-shell"><Sidebar {...sidebarProps()} /><AccessibleRailIndex trains={[train]} stations={[station]} onSelectTrain={vi.fn()} onSelectStation={vi.fn()} /></div></I18nProvider>);
     const results = await axe.run(document.body, { rules: { "color-contrast": { enabled: false } } });
     const severe = results.violations.filter((violation) => ["serious", "critical"].includes(violation.impact ?? ""));
     expect(severe.map((violation) => ({ id: violation.id, nodes: violation.nodes.map((node) => node.target) }))).toEqual([]);
+  });
+
+  it("matches alphanumeric train numbers case-insensitively in the accessible index", () => {
+    render(<I18nProvider><AccessibleRailIndex trains={[train]} stations={[station]} onSelectTrain={vi.fn()} onSelectStation={vi.fn()} /></I18nProvider>);
+    fireEvent.click(screen.getByText("Accessible train & station list"));
+    const input = document.getElementById("accessible-rail-search") as HTMLInputElement;
+    expect(screen.getByRole("textbox", { name: "Search accessible train and station list" })).toBe(input);
+    fireEvent.change(input, { target: { value: "t001" } });
+    expect(screen.getByRole("button", { name: /T001 · Test Express/ })).toBeInTheDocument();
+  });
+
+  it("shows early trains as early rather than on time", () => {
+    render(<I18nProvider><Sidebar {...sidebarProps({ trains: [{ ...train, delay_minutes: -5 }] })} /></I18nProvider>);
+    expect(screen.getByText("5m early")).toBeInTheDocument();
+    expect(screen.queryByText("On time")).not.toBeInTheDocument();
   });
 });

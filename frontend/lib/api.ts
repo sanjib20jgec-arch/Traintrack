@@ -1,5 +1,5 @@
 import type {
-  Analytics, FeedStats, HistoricalSession, Overview, RailAlert, RouteGeometry,
+  Analytics, DataContract, FeedStats, HistoricalSession, Overview, RailAlert, RouteGeometry,
   StationDetail, TrainDetail, WeatherResponse, ZoneInfo,
 } from "./types";
 
@@ -30,34 +30,68 @@ async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => getJson<Record<string, unknown>>("/api/v1/health"),
+  meta: () => getJson<DataContract>("/api/v1/meta"),
   overview: () => getJson<Overview>("/api/v1/overview"),
   trains: (params: Record<string, string | number> = {}) => {
     const query = new URLSearchParams({ pageSize: "200", ...Object.fromEntries(
       Object.entries(params).map(([k, v]) => [k, String(v)]),
     ) });
-    return getJson<{ trains: import("./types").TrainListItem[]; total: number; page: number; pageSize: number }>(
-      `/api/v1/trains/?${query}`,
-    );
+    return getJson<{
+      trains: import("./types").TrainListItem[]; total: number; page: number; pageSize: number;
+      roster_revision?: string;
+    }>(`/api/v1/trains/?${query}`);
+  },
+  /** Fetch the complete roster, not just the first dashboard page. If its
+   * total or roster revision changes between pages, fail the request rather
+   * than returning a mixture of two fleets or silently truncating the result. */
+  allTrains: async (params: Record<string, string | number> = {}) => {
+    const pageSize = 500;
+    const first = await api.trains({ ...params, page: 1, pageSize });
+    const all = [...first.trains];
+    const pages = Math.ceil(first.total / pageSize);
+    for (let page = 2; page <= pages; page += 1) {
+      const next = await api.trains({ ...params, page, pageSize });
+      if (next.total !== first.total || next.roster_revision !== first.roster_revision) {
+        throw new Error("Train roster changed during pagination; retrying is required");
+      }
+      if (next.trains.length === 0) {
+        throw new Error(`Train roster ended unexpectedly on page ${page}`);
+      }
+      all.push(...next.trains);
+    }
+    if (all.length !== first.total || new Set(all.map((train) => train.train_number)).size !== all.length) {
+      throw new Error("Train roster pagination returned an inconsistent result");
+    }
+    return { ...first, trains: all, total: first.total };
   },
   train: (n: string) => getJson<TrainDetail>(`/api/v1/trains/${encodeURIComponent(n)}`),
   historical: (n: string, minutes = 30, at = "") =>
     getJson<HistoricalSession>(`/api/v1/trains/historical/session?train_number=${encodeURIComponent(n)}&minutes=${minutes}${at ? `&at=${encodeURIComponent(at)}` : ""}`),
   stationsPage: (page = 1, pageSize = 500, filters: Record<string, string> = {}) => {
     const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), ...filters });
-    return getJson<{ stations: import("./types").StationListItem[]; total: number; page: number; pageSize: number }>(
-      `/api/v1/stations/?${query}`,
-    );
+    return getJson<{
+      stations: import("./types").StationListItem[]; total: number; page: number; pageSize: number;
+      roster_revision?: string;
+    }>(`/api/v1/stations/?${query}`);
   },
   /** Fetch every page once; the old single pageSize=10000 request silently
    * truncated rosters larger than that. The caller normally does this once. */
   stations: async (filters: Record<string, string> = {}) => {
     const first = await api.stationsPage(1, 500, filters);
     const all = [...first.stations];
-    const pages = Math.min(100, Math.ceil(first.total / 500));
+    const pages = Math.ceil(first.total / 500);
     for (let page = 2; page <= pages; page += 1) {
       const next = await api.stationsPage(page, 500, filters);
+      if (next.total !== first.total || next.roster_revision !== first.roster_revision) {
+        throw new Error("Station roster changed during pagination; retrying is required");
+      }
+      if (next.stations.length === 0) {
+        throw new Error(`Station roster ended unexpectedly on page ${page}`);
+      }
       all.push(...next.stations);
-      if (next.stations.length === 0) break;
+    }
+    if (all.length !== first.total || new Set(all.map((station) => station.code)).size !== all.length) {
+      throw new Error("Station roster pagination returned an inconsistent result");
     }
     return { ...first, stations: all, total: first.total };
   },

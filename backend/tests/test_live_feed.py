@@ -163,6 +163,40 @@ def test_live_api_count_uses_feed_snapshot_not_demo_rows(
         conn.close()
 
 
+def test_live_roster_revision_tracks_membership_not_position(
+    tmp_path: Path, monkeypatch
+):
+    conn, hub = _live_hub(tmp_path / "revision.db")
+    try:
+        apply_feed_observations(conn, hub, _records(), activate=True)
+        monkeypatch.setattr(settings, "db_path", tmp_path / "revision.db")
+
+        def page(number: int) -> dict:
+            return list_trains(
+                search="", category="", zone="", status="", freshness="",
+                sort="train_number", order="asc", page=number, page_size=1, hub=hub,
+            )
+
+        first = page(1)
+        assert first["total"] == 2
+        original_revision = first["roster_revision"]
+        assert original_revision.startswith("feed:")
+
+        moved = _records()
+        moved[0]["lat"] = 23.0
+        apply_feed_observations(conn, hub, moved, activate=True)
+        assert page(2)["roster_revision"] == original_revision
+
+        replaced = _records()
+        replaced[0]["train_number"] = "12952"
+        apply_feed_observations(conn, hub, replaced, activate=True)
+        changed = page(1)
+        assert changed["total"] == first["total"]
+        assert changed["roster_revision"] != original_revision
+    finally:
+        conn.close()
+
+
 def test_activation_rejects_missing_coordinates_and_marks_partial_telemetry(
     tmp_path: Path,
 ):
@@ -336,6 +370,70 @@ def test_live_detail_and_history_exclude_simulator_observations(
             conn, hub.get("12951"), "12951", 30, source="simulator",
         )
         assert [point["lat"] for point in simulator_session["points"]] == [1.0]
+    finally:
+        conn.close()
+
+
+def test_unsupported_lifecycle_records_do_not_become_active(
+    tmp_path: Path,
+):
+    conn, hub = _live_hub(tmp_path / "lifecycle.db")
+    try:
+        apply_feed_observations(conn, hub, _records(), activate=True)
+        previous = hub.snapshot()
+        invalid_records = [
+            {"train_number": "88888", "lat": 25.0, "lng": 78.0,
+             "schedule_relationship": "CANCELLED"},
+            {"train_number": "88888", "lat": 25.0, "lng": 78.0,
+             "is_deleted": True},
+            {"train_number": "88888", "lat": 25.0, "lng": 78.0, "active": 0},
+            {"train_number": "88888", "lat": 25.0, "lng": 78.0, "active": "0"},
+            {"train_number": "88888", "lat": 25.0, "lng": 78.0, "active": "inactive"},
+            {"train_number": "88888", "lat": 25.0, "lng": 78.0, "status": "CANCELLED"},
+        ]
+        for record in invalid_records:
+            assert apply_feed_observations(conn, hub, [record], activate=True) == 0
+            assert hub.snapshot() == previous
+            assert conn.execute(
+                "SELECT 1 FROM trains WHERE train_number='88888'"
+            ).fetchone() is None
+    finally:
+        conn.close()
+
+
+def test_poll_rejects_differential_and_oversized_snapshots(
+    tmp_path: Path, monkeypatch
+):
+    conn, hub = _live_hub(tmp_path / "poll-contract.db")
+    try:
+        monkeypatch.setattr(settings, "ntes_feed_url", "https://feed.invalid/trains")
+        monkeypatch.setattr(settings, "ntes_api_key", "")
+        monkeypatch.setattr(settings, "feed_max_records", 1)
+
+        class Response:
+            def __init__(self, body):
+                self.body = body
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.body
+
+        monkeypatch.setattr(
+            "httpx.get",
+            lambda *args, **kwargs: Response({
+                "trains": _records(), "incrementality": "DIFFERENTIAL",
+            }),
+        )
+        assert poll_authorized_feed(conn, hub) == 0
+        assert not hub.live_mode
+
+        monkeypatch.setattr(
+            "httpx.get", lambda *args, **kwargs: Response({"trains": _records()})
+        )
+        assert poll_authorized_feed(conn, hub) == 0
+        assert not hub.live_mode
     finally:
         conn.close()
 

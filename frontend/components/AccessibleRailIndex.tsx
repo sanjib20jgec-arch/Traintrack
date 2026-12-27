@@ -34,7 +34,7 @@ export default function AccessibleRailIndex({ loading = false, trains, stations,
   const [stationPage, setStationPage] = useState(0);
   const q = query.trim().toLowerCase();
   const trainFiltered = useMemo(() => trains.filter((train) =>
-    !q || train.train_number.includes(q) || train.train_name.toLowerCase().includes(q) ||
+    !q || train.train_number.toLowerCase().includes(q) || train.train_name.toLowerCase().includes(q) ||
     train.origin.toLowerCase().includes(q) || train.destination.toLowerCase().includes(q),
   ), [trains, q]);
   const stationFiltered = useMemo(() => stations.filter((station) =>
@@ -53,7 +53,7 @@ export default function AccessibleRailIndex({ loading = false, trains, stations,
     <details className="a11y-fallback" aria-busy={loading}>
       <summary>{t("accessibleList")}</summary>
       <p className="muted">{t("accessibleHint")}</p>
-      <label className="sr-only" htmlFor="accessible-rail-search">{t("searchLabel")}</label>
+      <label className="sr-only" htmlFor="accessible-rail-search">{t("accessibleSearchLabel")}</label>
       <input id="accessible-rail-search" className="search-input" value={query}
         placeholder={t("searchPlaceholder")} onChange={(event) => setQuery(event.target.value)} />
       <div className="a11y-index-grid">

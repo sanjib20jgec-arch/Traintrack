@@ -34,7 +34,11 @@ from .middleware import RailMiddleware, _trusted_peer
 from .observability import metrics
 from .routers import alerts, network, reports, rules, stations, trains
 from .routers.helpers import freshness_counts
-from .simulation import TelemetryHub
+from .simulation import (
+    FRESHNESS_AGING_SECONDS,
+    FRESHNESS_FRESH_SECONDS,
+    TelemetryHub,
+)
 
 log = logging.getLogger("br3d.simulator")
 
@@ -148,6 +152,7 @@ async def lifespan(app: FastAPI):
         hub.live_mode = bool(settings.ntes_feed_url)
         hub.feed_trains = {}
         hub.last_feed_at = None
+        hub.feed_snapshot_id = None
     conn = connect()
     try:
         init_db(conn)
@@ -358,6 +363,92 @@ def prometheus_metrics():
         }),
         media_type="text/plain; version=0.0.4; charset=utf-8",
     )
+
+
+@app.get("/api/v1/meta")
+def data_contract():
+    """Describe the data contract without inventing provider provenance.
+
+    Operator-supplied feed metadata is optional and remains null when unknown.
+    In particular, a DEMO roster and a pending feed are never presented as an
+    active real-time fleet count.
+    """
+    # Capture one locked view so a concurrent feed replacement cannot pair a
+    # snapshot ID with a count from a different snapshot.
+    with hub.lock:
+        live = hub.live_mode
+        pending = hub.feed_pending
+        active_trains = hub.feed_trains if live else hub.trains
+        snapshot_trains = sorted(active_trains.values(), key=lambda train: train.train_number)
+        feed_snapshot_id = hub.feed_snapshot_id
+        last_feed_at = hub.last_feed_at
+        last_tick_at = hub.last_tick_at
+        sim_run_id = hub.sim_run_id
+    feed_configured = bool(settings.ntes_feed_url)
+    has_live_snapshot = bool(live and not pending and snapshot_trains)
+    if live:
+        mode = (
+            "PENDING (authorized feed configured; waiting for a valid snapshot)"
+            if pending else "LIVE (authorized NTES/CRIS feed)"
+        )
+        active_definition = (
+            "No active count yet; waiting for the first valid complete authorized snapshot"
+            if pending else "Membership in the latest valid complete authorized snapshot"
+        )
+        snapshot = {
+            "id": feed_snapshot_id if has_live_snapshot else None,
+            "run_id": None,
+            "kind": "authorized-full" if has_live_snapshot else "pending",
+            "created_at": last_feed_at.isoformat() if last_feed_at else None,
+            "complete": has_live_snapshot,
+            "incrementality": "FULL_DATASET" if has_live_snapshot else None,
+            "train_count": len(snapshot_trains) if has_live_snapshot else None,
+        }
+    else:
+        mode = "DEMO (simulated telemetry — not a live NTES feed)"
+        active_definition = "DEMO simulator roster; not a real-time active count"
+        snapshot = {
+            "id": None,
+            "run_id": sim_run_id,
+            "kind": "demo",
+            "created_at": last_tick_at.isoformat() if last_tick_at else None,
+            "complete": None,
+            "incrementality": None,
+            "train_count": None,
+        }
+    feed_metadata = live or feed_configured
+    return {
+        "contract_version": "1.0",
+        "mode": mode,
+        "provider": {
+            "kind": "authorized-feed" if feed_metadata else "simulator",
+            "name": (
+                settings.feed_source_name or "authorized-feed"
+            ) if feed_metadata else "local-simulator",
+            "configured": feed_configured,
+            "schema_version": settings.feed_schema_version if feed_metadata else None,
+            "license": settings.feed_license if feed_metadata else None,
+            "dataset_date": settings.feed_dataset_date if feed_metadata else None,
+        },
+        "snapshot": snapshot,
+        "active_definition": active_definition,
+        "freshness": {
+            "fresh_seconds": FRESHNESS_FRESH_SECONDS,
+            "aging_seconds": FRESHNESS_AGING_SECONDS,
+            "unknown_timestamp_source": "ingestion",
+            "feed_poll_seconds": settings.ntes_poll_seconds,
+        },
+        "reference_data": {
+            "live": False,
+            "count_basis": "timetable/reference only; not a real-time count",
+        },
+        "limits": {
+            "max_feed_records": settings.feed_max_records,
+            "max_request_body_bytes": settings.max_request_body_bytes,
+            "max_page_size": 500,
+            "max_websocket_message_bytes": settings.ws_max_message_bytes,
+        },
+    }
 
 
 @app.get("/")

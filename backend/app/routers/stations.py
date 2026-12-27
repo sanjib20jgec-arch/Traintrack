@@ -65,7 +65,10 @@ def list_stations(request: Request, response: Response,
         "platform_count": r["platform_count"], "type": r["type"],
         "trains_served": r["trains_served"],
     } for r in rows]
-    payload = {"stations": items, "total": total, "page": page, "pageSize": page_size}
+    payload = {
+        "stations": items, "total": total, "page": page, "pageSize": page_size,
+        "roster_revision": f"reference:{revision}",
+    }
     # The roster is mostly static. Include the persistent import revision so a
     # changed reference snapshot cannot reuse an old browser/proxy entity tag.
     raw = json.dumps(
